@@ -127,8 +127,19 @@ export default defineConfig(() => {
       sourcemap: process.env.SOURCEMAP === 'true' ? 'hidden' : false,
     },
     server: {
-      // Allow tunnels (like ngrok, localtunnel) to access the Vite dev server
-      allowedHosts: true,
+      // Do NOT set `allowedHosts: true`. Accepting any Host header is what enables
+      // DNS rebinding against a localhost dev server: a page on attacker.example
+      // whose DNS is re-pointed to 127.0.0.1 can then issue same-origin requests
+      // and read this app's `localStorage` clinical data and source modules.
+      //
+      // List the specific tunnel hostnames you need instead, e.g.
+      //   allowedHosts: ['abc123.ngrok.io', 'my-box.local'],
+      // or set `host: '127.0.0.1'` so the server is not reachable from outside.
+      allowedHosts: process.env.VITE_ALLOWED_HOSTS
+        ? process.env.VITE_ALLOWED_HOSTS.split(',')
+            .map(h => h.trim())
+            .filter(Boolean)
+        : [],
       // Set DISABLE_HMR=true to turn off hot module replacement
       // (useful when file watching is unavailable or too noisy).
       hmr: process.env.DISABLE_HMR !== 'true',

@@ -37,22 +37,45 @@ const REDACT = [
   // Emails and phone numbers typed into a form can end up in a validation message.
   /[\w.+-]+@[\w-]+\.[\w.-]+/g,
   /\+?\d[\d\s-]{8,}\d/g,
+  // Report / bill / invoice numbers, e.g. `IN2610-0001`, `r1__v2`.
+  /\b(?:IN|RP|PT)\d{2,4}-\d{2,6}\b/g,
+  /\b[a-z]{1,4}\d{1,6}__v\d+\b/g,
 ] as const;
+
+/**
+ * Quoted strings are the shape patient names and free-text findings take inside
+ * a thrown message (`Could not save "Asha Verma" — …`). They cannot be told apart
+ * from ordinary prose reliably enough to keep any of them, so the content is
+ * dropped and the quoting kept.
+ */
+const QUOTED = /(['"“”‘’])(?:(?!\1)[^'"“”‘’\n]){2,80}\1/g;
 
 function redact(value: string | undefined): string | undefined {
   if (!value) return value;
   return value
     .replace(REDACT[0], '[redacted-id]')
     .replace(REDACT[1], '[redacted-email]')
-    .replace(REDACT[2], '[redacted-phone]');
+    .replace(REDACT[2], '[redacted-phone]')
+    .replace(REDACT[3], '[redacted-doc-no]')
+    .replace(REDACT[4], '[redacted-version]')
+    .replace(QUOTED, '$1[redacted-text]$1');
 }
 
 function sanitize(entry: CrashPayload): CrashPayload {
+  // `context` is a Record of scalars that can carry zod issue text and filenames;
+  // it used to pass through untouched. Each value is redacted in place.
+  const context: CrashPayload['context'] = {};
+  for (const [key, value] of Object.entries(entry.context ?? {})) {
+    context[key] = typeof value === 'string' ? redact(value) : value;
+  }
   return {
     ...entry,
     message: redact(entry.message) ?? '',
     stack: redact(entry.stack),
     name: redact(entry.name),
+    context,
+    // A URL can hold a query string with a patient id in it.
+    url: redact(entry.url),
   };
 }
 

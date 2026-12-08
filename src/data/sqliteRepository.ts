@@ -78,11 +78,6 @@ function jsonPath(field: string): string | null {
   return '$."' + field + '"';
 }
 
-/** Make a value literal for a `LIKE` comparison that declares `ESCAPE '\'`. */
-function escapeLike(value: string): string {
-  return value.replace(/[\\%_]/g, char => `\\${char}`);
-}
-
 function isScalar(value: unknown): value is string | number | boolean {
   return typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
 }
@@ -93,8 +88,18 @@ function isScalar(value: unknown): value is string | number | boolean {
  * Counting does not need the documents, and reading them to length an array
  * turned every Overview refresh into a full-table parse of a lab's whole
  * history. When a filter cannot be expressed here — a non-identifier field, an
- * unknown operator, a nested value — the caller falls back to the JS path, so
- * the answer is always the one `applyQuery` would have given.
+ * unknown operator, a nested value — the caller falls back to the JS path.
+ *
+ * Two operators are deliberately NOT translated, because SQLite and JS disagree
+ * and this used to produce two different answers for one filter:
+ *
+ *  - `!=`: SQL is three-valued, so `NULL != 'x'` is NULL and the row is excluded;
+ *    `applyQuery` computes `undefined !== 'x'` → true and includes it.
+ *  - `contains`: SQLite's `LOWER()` is ASCII-only, while `String.toLowerCase()`
+ *    is full Unicode, so searching `é` matched `É` in memory but not in SQL.
+ *
+ * Returning null for those sends them down the JS path, which keeps
+ * `count()` and `list()` in agreement for every filter the app can build.
  */
 function buildCountQuery(
   entity: EntityName,
@@ -110,7 +115,6 @@ function buildCountQuery(
 
     switch (filter.op) {
       case '==':
-      case '!=':
       case '<':
       case '<=':
       case '>':
@@ -120,15 +124,13 @@ function buildCountQuery(
         params.push(filter.value);
         break;
       }
-      case 'contains': {
-        if (typeof filter.value !== 'string') return null;
-        // `applyQuery` compares with `String.includes`, so `%` and `_` are plain
-        // characters in a search term. Without ESCAPE, `50%` would match
-        // `50 mg/dL` here and miss it in the browser — one filter, two answers.
-        clauses.push(`LOWER(${extract}) LIKE '%' || LOWER(?) || '%' ESCAPE '\\'`);
-        params.push(escapeLike(filter.value));
-        break;
-      }
+      case '!=':
+        // See above — SQL three-valued logic disagrees with `applyQuery` on a
+        // missing or null field. Counted in memory instead.
+        return null;
+      case 'contains':
+        // See above — SQLite LOWER() is ASCII-only.
+        return null;
       case 'in': {
         if (!Array.isArray(filter.value) || filter.value.length === 0) return null;
         if (!filter.value.every(isScalar)) return null;
@@ -164,7 +166,16 @@ export class SqliteRepository implements DataRepository {
   private touched = new Set<EntityName>();
 
   init(): Promise<void> {
-    if (!this.initPromise) this.initPromise = this.bootstrap();
+    if (!this.initPromise) {
+      // The rejection must not be cached, or a single failed open (a keychain
+      // error, a stale file lock) would make every later call reject with the
+      // same promise and leave the app dead until a restart — which is exactly
+      // what `electron/db.ts` avoids by resetting its own `opening` handle.
+      this.initPromise = this.bootstrap().catch((err: unknown) => {
+        this.initPromise = null;
+        throw err;
+      });
+    }
     return this.initPromise;
   }
 
@@ -343,9 +354,18 @@ export class SqliteRepository implements DataRepository {
     // A failure is reported twice on purpose: once to `onError` (so the page can
     // say "these records could not be read") and once as an empty replay (so no
     // screen can hang in "loading" forever). Empty is never presented as truth.
+    //
+    // Both callbacks are guarded by the unsubscribe check: this replay is async,
+    // so a caller that unsubscribes immediately (React StrictMode double-mount, a
+    // route change, a filter change) must not still be called — it would setState
+    // on an unmounted tree, and on the error path it would be invoked twice after
+    // asking to stop. `desktopRepository` already guards this way.
     void this.list(entity)
-      .then(cb)
+      .then(docs => {
+        if (set?.has(cb)) cb(docs);
+      })
       .catch(error => {
+        if (!set?.has(cb)) return;
         if (onError) onError(error);
         cb([]);
       });

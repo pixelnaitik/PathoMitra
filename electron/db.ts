@@ -148,8 +148,25 @@ export function saveEntitiesBulk(rows: BulkRow[]): void {
   apply(rows);
 }
 
-/** Drop every collection — "erase all data". */
+/**
+ * Drop every collection — "erase all data".
+ *
+ * `DELETE` alone only frees the pages; the clinical documents stay on disk and
+ * are recoverable from the file. Under `journal_mode = WAL` the pre-delete JSON
+ * of every patient and report also survives in `pathlab.db-wal`. An operator who
+ * uses this before handing over or disposing of a PC has erased nothing.
+ *
+ * So the delete is followed by a `VACUUM` (rebuilds the main file with only live
+ * pages, dropping the freed ones) and then a `TRUNCATE` checkpoint (flushes the
+ * WAL into the main file and shrinks it to zero). The native adapter has always
+ * done the equivalent — see `SqliteRepository.clearAll`.
+ *
+ * This makes the operation slow on a large database. That is the correct
+ * trade-off for a deliberate, rare, destructive action.
+ */
 export function clearEntities(): void {
   if (!db) throw new Error('database opened late: clearEntities before init');
   db.exec('DELETE FROM entities');
+  db.exec('VACUUM');
+  db.pragma('wal_checkpoint(TRUNCATE)');
 }

@@ -59,7 +59,15 @@ export class DesktopRepository implements DataRepository {
   }
 
   init(): Promise<void> {
-    if (!this.ready) this.ready = this.bridge.db.init();
+    if (!this.ready) {
+      // Same rule as the native store: never cache a rejection. A failed open
+      // used to poison every later call, so the app stayed dead until a restart
+      // even after whatever broke had been fixed.
+      this.ready = this.bridge.db.init().catch((err: unknown) => {
+        this.ready = null;
+        throw err;
+      });
+    }
     return this.ready;
   }
 
@@ -85,8 +93,14 @@ export class DesktopRepository implements DataRepository {
   }
 
   private async persist(entity: EntityName, store: Store): Promise<void> {
-    this.memory.set(entity, Promise.resolve(store));
+    // Promote the cache only AFTER the write lands. Setting it first meant a
+    // rejected save (disk full, IPC failure, main-process refusal) left the new
+    // store in memory: every later list()/get()/count() reported the record as
+    // present, no listener was told, and the next mutation read-copy-persisted
+    // from the poisoned cache — making a write the caller was told had FAILED
+    // durable without them ever seeing a success.
     await this.bridge.db.save(entity, JSON.stringify(store));
+    this.memory.set(entity, Promise.resolve(store));
   }
 
   /**
@@ -113,16 +127,22 @@ export class DesktopRepository implements DataRepository {
 
   private async toDocs(entity: EntityName): Promise<LocalDoc[]> {
     const store = await this.store(entity);
-    return Object.keys(store).map(id => makeDoc(id, store[id]));
+    // Copy, not alias. `sqliteRepository` serialises on write so `data()` is a
+    // fresh object every read; here the store IS the cache, so handing the live
+    // object out let any caller that mutated a mapped document silently change
+    // what the next persist() writes — without going through a write API at all.
+    return Object.keys(store).map(id => makeDoc(id, { ...store[id] }));
   }
 
   async list(entity: EntityName, options: ListOptions = {}): Promise<LocalDoc[]> {
+    await this.init();
     return applyQuery(await this.toDocs(entity), options);
   }
 
   async get(entity: EntityName, id: string): Promise<LocalDoc | null> {
+    await this.init();
     const store = await this.store(entity);
-    return store[id] ? makeDoc(id, store[id]) : null;
+    return store[id] ? makeDoc(id, { ...store[id] }) : null;
   }
 
   /**
@@ -139,6 +159,7 @@ export class DesktopRepository implements DataRepository {
     entity: EntityName,
     transform: (store: Store) => Store,
   ): Promise<void> {
+    await this.init();
     if (this.tx) {
       const base = this.tx.buffers.get(entity) ?? (await this.store(entity));
       this.tx.buffers.set(entity, transform({ ...base }));
@@ -180,6 +201,7 @@ export class DesktopRepository implements DataRepository {
   }
 
   async count(entity: EntityName, where?: WhereFilter[]): Promise<number> {
+    await this.init();
     return applyQuery(await this.toDocs(entity), { where }).length;
   }
 
@@ -259,6 +281,7 @@ export class DesktopRepository implements DataRepository {
       await fn(this);
       return;
     }
+    await this.init();
     // Let every queued mutation settle first so the buffer starts from committed
     // state, not a mid-write cache snapshot.
     await Promise.all(ALL_ENTITIES.map(entity => this.drain(entity)));

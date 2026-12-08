@@ -69,7 +69,10 @@ export class WebRepository implements DataRepository {
 
   private toDocs(entity: EntityName): LocalDoc[] {
     const store = this.readStore(entity);
-    return Object.keys(store).map(id => makeDoc(id, store[id]));
+    // Copy, not alias — same rule as `desktopRepository`. The store object IS the
+    // cache here, so handing the live object to a caller let a mutating mapper
+    // change what the next `writeStore` serialises, with no write API involved.
+    return Object.keys(store).map(id => makeDoc(id, { ...store[id] }));
   }
 
   async list(entity: EntityName, options: ListOptions = {}): Promise<LocalDoc[]> {

@@ -273,20 +273,35 @@ describe('SqliteRepository.count — the SQL path only answers what it can compu
     expect(conn.sqls.some(sql => sql.includes('COUNT(*)'))).toBe(false);
   });
 
-  it('escapes the LIKE wildcards so a contains count agrees with the JS filter', async () => {
+  it('answers a contains count on the in-memory path so it matches the JS filter', async () => {
     // `applyQuery` compares with `String.includes`, so `%` in a search term is a
-    // plain character. Unescaped it is a wildcard, and `50%` would also match
-    // `50 mg/dL` — one filter, two answers, depending on which store the
-    // screen happens to be reading.
+    // plain character and `50%` must NOT match `50 mg/dL`. `contains` used to be
+    // translated to SQL `LIKE … ESCAPE '\'`, but SQLite's `LOWER()` is ASCII-only
+    // while `String.toLowerCase()` is full Unicode — so `é` matched `É` in memory
+    // and not in SQL, and one filter gave two answers depending on which store the
+    // screen read. `contains` (and `!=`, which disagrees on NULL under SQL's
+    // three-valued logic) now fall back to the in-memory path instead.
     const { repo, conn } = await withRepo();
     await repo.set('patients', 'p1', { remark: '50 mg/dL' });
 
     const n = await repo.count('patients', [{ field: 'remark', op: 'contains', value: '50%' }]);
 
     expect(n).toBe(0);
-    const like = conn.sqls.find(sql => sql.includes('COUNT(*)'));
-    expect(like).toContain(`ESCAPE '\\'`);
-    expect(conn.boundParams[conn.sqls.indexOf(like as string)]).toEqual(['50\\%']);
+    // No COUNT(*) was issued — the SQL fast path declines this filter.
+    expect(conn.sqls.some(sql => sql.includes('COUNT(*)'))).toBe(false);
+  });
+
+  it('declines a != count so a missing field still matches, as applyQuery does', async () => {
+    // SQL three-valued logic makes `NULL != 'x'` NULL, so the row is excluded;
+    // `applyQuery` computes `undefined !== 'x'` → true and includes it. The two
+    // must agree, so `!=` is counted in memory.
+    const { repo, conn } = await withRepo();
+    await repo.set('reports', 'r1', { status: 'final' });
+
+    const n = await repo.count('reports', [{ field: 'status', op: '!=', value: 'draft' }]);
+
+    expect(n).toBe(1);
+    expect(conn.sqls.some(sql => sql.includes('COUNT(*)'))).toBe(false);
   });
 });
 

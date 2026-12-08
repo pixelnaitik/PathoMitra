@@ -18,6 +18,7 @@ import { Navigate, useNavigate } from 'react-router-dom';
 import {
   useAuth,
   isValidPasscode,
+  canAttemptUnlock,
   MAX_PIN_LENGTH,
   MIN_PIN_LENGTH,
   PIN_ERROR,
@@ -676,7 +677,7 @@ function UnlockForm() {
 
   const doPassword = async () => {
     setError(null);
-    if (locked || !isValidPasscode(password)) return;
+    if (locked || !canAttemptUnlock(password)) return;
     setBusy(true);
     try {
       applyResult(await unlockWithPassword(password));
@@ -733,12 +734,12 @@ function UnlockForm() {
           whileTap={{ scale: 0.98 }}
           type="button"
           onClick={doPassword}
-          disabled={busy || locked || !isValidPasscode(password)}
+          disabled={busy || locked || !canAttemptUnlock(password)}
           className={cn(
             'flex h-12 w-full items-center justify-center gap-2 rounded-full text-[15px] font-semibold transition',
             // A 50%-opacity brand button reads as a rendering fault. A neutral
             // resting state reads as "waiting for your passcode" instead.
-            busy || locked || !isValidPasscode(password)
+            busy || locked || !canAttemptUnlock(password)
               ? 'cursor-not-allowed bg-surface-container-high text-on-surface-variant'
               : 'bg-primary text-on-primary shadow-raised hover:brightness-110',
           )}

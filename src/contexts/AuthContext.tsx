@@ -15,7 +15,12 @@ import {
 import { authenticate, checkBiometric } from '../lib/biometric';
 import { getRepository } from '../data';
 import { installSessionLock } from '../lib/session-lock';
-import { SETTINGS_UPDATED_EVENT, DEFAULT_SETTINGS, readSettings, writeSettings } from '../lib/settings';
+import {
+  SETTINGS_UPDATED_EVENT,
+  DEFAULT_SETTINGS,
+  readSettings,
+  writeSettings,
+} from '../lib/settings';
 
 /**
  * Local, offline authentication for the single device admin.
@@ -34,22 +39,37 @@ export const LOCAL_UID = 'local-admin';
 /**
  * Unlock secret policy.
  *
- * This used to be `/^\d{4}$/` — *exactly* four digits, which both caps the
- * secret at 10,000 possibilities and actively rejects a lab that wants a longer
- * one for a device holding other people's medical records. A short numeric PIN
- * is still allowed (it is what a busy bench wants), but it is now a floor, not a
- * ceiling, and a longer alphanumeric passcode is accepted instead.
+ * A 4-digit floor capped the secret at 10,000 possibilities, and the escalating
+ * lockout is the only thing standing between a stolen device and the clinical
+ * database. Six digits raises the offline cost of the stored PBKDF2 hash by
+ * roughly 100x and is still fast to type on a bench keypad.
+ *
+ * This policy applies only to secrets being *created or changed*. Installs made
+ * before the floor keep working — see {@link canAttemptUnlock}.
  */
-export const MIN_PIN_LENGTH = 4;
+export const MIN_PIN_LENGTH = 6;
 export const MAX_PIN_LENGTH = 32;
-const DIGITS_RE = /^[0-9]{4,12}$/;
+const DIGITS_RE = /^[0-9]{6,12}$/;
 const PASSPHRASE_RE = /^[A-Za-z0-9!@#$%^&*.\-_]{6,32}$/;
 
-export const PIN_ERROR = `Use 4–12 digits, or 6–32 characters (letters, numbers or . ! @ # $ % ^ & * - _).`;
+export const PIN_ERROR = `Use 6–12 digits, or 6–32 characters (letters, numbers or . ! @ # $ % ^ & * - _).`;
 
-/** True when `value` satisfies either tier of the passcode policy. */
+/** True when `value` satisfies either tier of the policy for a NEW secret. */
 export function isValidPasscode(value: string): boolean {
   return DIGITS_RE.test(value) || PASSPHRASE_RE.test(value);
+}
+
+/**
+ * Whether an unlock attempt is worth submitting.
+ *
+ * Deliberately looser than {@link isValidPasscode}: accounts created before the
+ * 6-digit floor still have 4-digit PINs, and gating the unlock button on the new
+ * policy would lock those operators out of their own lab with no way back. The
+ * stored hash in `verifyAccountPassword` is the real gate — this only avoids
+ * firing a pointless attempt (which burns one of the free tries) at empty input.
+ */
+export function canAttemptUnlock(value: string): boolean {
+  return value.length > 0 && value.length <= MAX_PIN_LENGTH;
 }
 
 export interface AuthUser {
@@ -93,7 +113,16 @@ interface AuthContextType {
   acceptCurrentTerms: () => Promise<void>;
   unlockWithPassword: (password: string) => Promise<UnlockResult>;
   unlockWithBiometric: () => Promise<boolean>;
-  setBiometric: (enabled: boolean) => Promise<void>;
+  /**
+   * Turn biometric unlock on or off.
+   *
+   * Enabling adds a permanent new unlock factor, so it requires the current app
+   * passcode — the same gate `changePassword` uses. Without it, anyone who reaches
+   * an unlocked-but-unattended console on a shared lab handset can enrol their own
+   * fingerprint and re-enter the app forever, because biometric unlock bypasses
+   * the failed-attempt backoff entirely.
+   */
+  setBiometric: (enabled: boolean, currentPassword?: string) => Promise<void>;
   /**
    * Replace the unlock secret. Both secrets are required: the store verifies the
    * current one (through the same backoff as unlocking) before replacing it, so
@@ -283,11 +312,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return false;
   }, [enterUnlocked, userName]);
 
-  const setBiometric = useCallback(async (enabled: boolean) => {
+  const setBiometric = useCallback(async (enabled: boolean, currentPassword?: string) => {
     if (enabled) {
       // Prove the user can actually authenticate before persisting the choice.
       const result = await authenticate('Enable biometric unlock');
       if (!result.ok) throw new Error(result.error || 'Biometric setup was cancelled.');
+      // The device credential is not the app's boundary. Requiring the app
+      // passcode here stops a colleague at an unattended console from adding
+      // their own fingerprint as a permanent way in.
+      if (!currentPassword) {
+        throw new Error('Enter your current passcode to enable biometric unlock.');
+      }
+      const verified = await verifyAccountPassword(currentPassword);
+      if (!verified.ok) {
+        throw new Error(
+          verified.reason === 'locked'
+            ? `Too many attempts — try again in ${Math.ceil(verified.waitSeconds / 60)} min.`
+            : 'Current passcode is incorrect.',
+        );
+      }
     }
     await persistBiometricEnabled(enabled);
     setBiometricEnabled(enabled);

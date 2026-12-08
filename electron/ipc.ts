@@ -20,27 +20,61 @@ import { pathToFileURL } from 'node:url';
 import { clearEntities, loadEntity, openDatabase, saveEntitiesBulk, saveEntity } from './db';
 import { deleteSecret, getSecret, setSecret } from './keyring';
 import { isRendererCredentialAccount } from '../src/lib/renderer-credentials';
+import type { EntityName } from '../src/data/types';
 import { printPdfFile } from './print';
 import { type PrintJobRequest, type PrintJobResult, listPrinters, printJob } from './print-window';
 
-/** Collection names from src/data/types.ts — anything else is refused. */
-const ENTITIES = new Set([
-  'users',
-  'patients',
-  'doctors',
-  'reports',
-  'reportNotes',
-  'invoices',
-  'labSettings',
-  'notificationState',
-  'meta',
-]);
+/**
+ * Collection names from src/data/types.ts — anything else is refused.
+ *
+ * Typed as `Record<EntityName, true>` on purpose. This drifted once: a new
+ * `reportVersions` collection was added to the union but not to this list, which
+ * silently broke backup creation, cascading deletes, report amendment and restore
+ * on the desktop build (the renderer suite never caught it because its fake
+ * bridge skips this check). Keying the record by the union means adding a
+ * collection without listing it here is now a compile error.
+ */
+const ENTITY_NAMES: Record<EntityName, true> = {
+  users: true,
+  patients: true,
+  doctors: true,
+  reports: true,
+  reportNotes: true,
+  reportVersions: true,
+  invoices: true,
+  labSettings: true,
+  notificationState: true,
+  meta: true,
+};
+
+// `Set<string>` for the runtime guard (the argument arrives untyped over IPC);
+// the compile-time completeness guarantee lives on `ENTITY_NAMES` above.
+const ENTITIES = new Set<string>(Object.keys(ENTITY_NAMES));
 
 function assertEntity(entity: unknown): string {
   if (typeof entity !== 'string' || !ENTITIES.has(entity)) {
     throw new Error(`unknown collection: ${String(entity)}`);
   }
   return entity;
+}
+
+/**
+ * A db payload must be a JSON *object*. Parseability alone let `"null"`, `"[1,2]"`
+ * and `"42"` through; the renderer then ran `Object.keys()` on it and the
+ * collection became permanently unreadable until something overwrote it.
+ */
+function assertCollectionJson(json: unknown): string {
+  if (typeof json !== 'string') throw new Error('db payload must be a JSON string');
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json);
+  } catch {
+    throw new Error('db payload must be valid JSON');
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new Error('db payload must be a JSON object keyed by document id');
+  }
+  return json;
 }
 
 /**
@@ -91,6 +125,43 @@ function within(root: string, rel: string): string {
 
 const privateRoot = (): string => app.getPath('userData');
 
+/** The public output folder, which is the only thing under Documents we write. */
+const publicRoot = (): string => path.join(app.getPath('documents'), 'PathoMitra');
+
+/**
+ * Extensions this app actually produces: report/bill/statement PDFs, CSV exports,
+ * JSON backups, the diagnostics text file and share-template images.
+ *
+ * Containment alone is not enough. `saveFile` and `pm:shell:show` are both on the
+ * same preload surface, so a compromised renderer could write `x.bat` inside the
+ * app root and then `shell.openPath` it — `ShellExecute` runs .bat/.cmd/.exe/.hta
+ * and that is arbitrary code execution as the logged-in user. Restricting both
+ * write and launch to these extensions closes that write-then-launch chain.
+ */
+const SAFE_EXTENSIONS = new Set(['.pdf', '.csv', '.json', '.txt', '.png']);
+
+/**
+ * The SQLCipher database and its WAL sidecars sit directly in `userData`, which
+ * is also `privateRoot()`. A write of `pathlab.db` therefore passed containment
+ * and replaced the encrypted clinical database with arbitrary bytes, leaving the
+ * lab's entire history unrecoverable. The delete channel already narrows to the
+ * backup folders for this reason; the write and launch channels needed the same.
+ */
+const DENIED_BASENAMES = /^(pathlab\.db|pathlab\.db-wal|pathlab\.db-shm|pathlab\.db-journal)$/i;
+
+/** Refuse database files and anything that is not a document the app produces. */
+function assertSafeFile(abs: string): string {
+  const base = path.basename(abs);
+  if (DENIED_BASENAMES.test(base)) {
+    throw new Error(`refusing to touch a database file: ${base}`);
+  }
+  const ext = path.extname(abs).toLowerCase();
+  if (!SAFE_EXTENSIONS.has(ext)) {
+    throw new Error(`unsupported file type: ${ext || '(none)'}`);
+  }
+  return abs;
+}
+
 /**
  * Roots a renderer may name with an absolute path — only the folders the app
  * itself writes into (see `saveFile`). Anything else (a path to someone else's
@@ -99,7 +170,11 @@ const privateRoot = (): string => app.getPath('userData');
  */
 function withinAppRoots(abs: string): string {
   const normalized = path.resolve(abs);
-  const roots = [privateRoot(), app.getPath('documents')];
+  // `publicRoot()` rather than the whole Documents tree: the app only ever writes
+  // into `Documents/PathoMitra`, and a lab PC's Documents folder routinely holds
+  // installers, .lnk files and other people's documents. Naming all of Documents
+  // let a compromised renderer launch any of them.
+  const roots = [privateRoot(), publicRoot()];
   if (!roots.some(root => contains(root, normalized))) {
     throw new Error(`path is outside the app's own folders: ${abs}`);
   }
@@ -119,7 +194,10 @@ function resolveTarget(target: unknown): string {
         ? (target as { filePath?: unknown }).filePath
         : undefined;
   if (typeof value !== 'string' || !value) throw new Error('a filePath is required');
-  return path.isAbsolute(value) ? withinAppRoots(value) : within(privateRoot(), value);
+  const abs = path.isAbsolute(value) ? withinAppRoots(value) : within(privateRoot(), value);
+  // Printing and shell.openPath both launch the target, so the extension gate
+  // applies here as well as on write.
+  return assertSafeFile(abs);
 }
 
 interface SaveArgs {
@@ -145,7 +223,7 @@ function saveFile(args: SaveArgs): { name: string; uri: string; path: string; is
   let lastError: unknown = null;
   for (const attempt of attempts) {
     try {
-      const abs = within(attempt.root, args.relPath);
+      const abs = assertSafeFile(within(attempt.root, args.relPath));
       fs.mkdirSync(path.dirname(abs), { recursive: true });
       fs.writeFileSync(abs, buffer);
       return {
@@ -183,7 +261,11 @@ function isTrustedSender(event: Electron.IpcMainInvokeEvent): boolean {
   // cannot be attributed to anybody, so it is refused rather than assumed safe.
   if (!frame) return false;
   try {
-    return new URL(frame.url).href.startsWith(TRUSTED_SENDER_ORIGIN);
+    // Origin equality, not a prefix test. `href.startsWith('pathomitra://app')`
+    // also accepts `pathomitra://app.evil/x` and `pathomitra://appevil/x`. CSP
+    // currently stops such a frame from existing, but this is the single gate on
+    // every clinical channel and must not depend on that.
+    return new URL(frame.url).origin === TRUSTED_SENDER_ORIGIN;
   } catch {
     return false;
   }
@@ -222,11 +304,9 @@ export function registerIpc(): void {
   handle('pm:db:load', (_e, entity: unknown) => loadEntity(assertEntity(entity)));
   handle('pm:db:save', (_e, entity: unknown, json: unknown) => {
     const name = assertEntity(entity);
-    if (typeof json !== 'string') throw new Error('db payload must be a JSON string');
-    // Parse-on-write: the encrypted file must never hold something the
-    // renderer could not have produced — cheap structural guard.
-    JSON.parse(json);
-    saveEntity(name, json);
+    // Parse-on-write: the encrypted file must never hold something the renderer
+    // could not have produced. Shape is checked too, not just parseability.
+    saveEntity(name, assertCollectionJson(json));
   });
   handle('pm:db:clear', () => clearEntities());
   /**
@@ -241,9 +321,7 @@ export function registerIpc(): void {
     const rows = entries.map(entry => {
       const row = entry as { entity?: unknown; json?: unknown } | null;
       const name = assertEntity(row?.entity);
-      if (typeof row?.json !== 'string') throw new Error('db payload must be a JSON string');
-      JSON.parse(row.json); // the encrypted file must never hold something unparseable
-      return { entity: name, json: row.json };
+      return { entity: name, json: assertCollectionJson(row?.json) };
     });
     saveEntitiesBulk(rows);
   });
@@ -322,25 +400,22 @@ export function registerIpc(): void {
    * generated document. Failures come back as `{ ok: false }` rather than a
    * rejection: the dialog shows them inline, it does not crash on them.
    */
-  handle(
-    'pm:print:job',
-    (event, request: unknown): Promise<PrintJobResult> | PrintJobResult => {
-      const job = request as Partial<PrintJobRequest> | null;
-      if (
-        !job ||
-        !Array.isArray(job.pages) ||
-        typeof job.options?.deviceName !== 'string' ||
-        typeof job.sheetWidthMm !== 'number' ||
-        typeof job.sheetHeightMm !== 'number'
-      ) {
-        return { ok: false, error: 'The print job was not well formed.' };
-      }
-      return printJob(
-        job as PrintJobRequest,
-        BrowserWindow.fromWebContents(event.sender) ?? undefined,
-      );
-    },
-  );
+  handle('pm:print:job', (event, request: unknown): Promise<PrintJobResult> | PrintJobResult => {
+    const job = request as Partial<PrintJobRequest> | null;
+    if (
+      !job ||
+      !Array.isArray(job.pages) ||
+      typeof job.options?.deviceName !== 'string' ||
+      typeof job.sheetWidthMm !== 'number' ||
+      typeof job.sheetHeightMm !== 'number'
+    ) {
+      return { ok: false, error: 'The print job was not well formed.' };
+    }
+    return printJob(
+      job as PrintJobRequest,
+      BrowserWindow.fromWebContents(event.sender) ?? undefined,
+    );
+  });
 
   /* Secure storage (Windows Credential Manager) ---------------------------- */
   /**
@@ -354,9 +429,7 @@ export function registerIpc(): void {
     if (typeof secret !== 'string') throw new Error('bad keyring args');
     return setSecret(name, secret);
   });
-  handle('pm:keyring:get', (_e, account: unknown) =>
-    getSecret(assertRendererAccount(account)),
-  );
+  handle('pm:keyring:get', (_e, account: unknown) => getSecret(assertRendererAccount(account)));
   handle('pm:keyring:delete', (_e, account: unknown) =>
     deleteSecret(assertRendererAccount(account)),
   );

@@ -59,7 +59,7 @@ import {
 import { clearCrashLog, formatCrashLog, readCrashLog, type CrashEntry } from '../lib/crash-log';
 import { readSettings, writeSettings } from '../lib/settings';
 import { isShell } from '../data';
-import { saveTextDocument, describeSavedLocation } from '../lib/native-files';
+import { writeAppTextFile, describeSavedLocation } from '../lib/native-files';
 import { captureError } from '../lib/telemetry';
 import { downloadCsv } from '../lib/export-csv';
 
@@ -284,7 +284,12 @@ export default function DataBackupPanel() {
       const text = formatCrashLog(crashes);
       const name = `pathomitra-diagnostics-${Date.now()}.txt`;
       if (isShell) {
-        const saved = await saveTextDocument(name, text);
+        // Always the app's private storage, never the shared Documents folder.
+        // `saveTextDocument` follows the lab's `allowPublicExports` setting, which
+        // is for reports and bills the lab wants to browse — a diagnostics log is
+        // not a lab-facing document, and `allowPublicExports` would land it in
+        // world-readable storage where every app and file manager can read it.
+        const saved = await writeAppTextFile(`PathoMitra/Diagnostics/${name}`, text);
         toast.success(`Log saved as ${describeSavedLocation(saved)}.`);
       } else {
         await downloadCsv(name, text);

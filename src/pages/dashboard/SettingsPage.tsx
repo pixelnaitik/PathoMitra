@@ -350,17 +350,25 @@ export default function SettingsPage({
   const [biometricBusy, setBiometricBusy] = useState(false);
   const handleBiometricToggle = useCallback(
     async (enabled: boolean) => {
+      // Enabling adds a permanent unlock factor, so it is authorised with the
+      // current app passcode, not just the device credential. The field above is
+      // reused rather than adding a second modal for one value.
+      if (enabled && !currentPasscode) {
+        toast.error('Enter your current passcode above to enable biometric unlock.');
+        return;
+      }
       setBiometricBusy(true);
       try {
-        await setBiometric(enabled);
+        await setBiometric(enabled, enabled ? currentPasscode : undefined);
         toast.success(enabled ? 'Biometric unlock enabled.' : 'Biometric unlock turned off.');
+        if (enabled) setCurrentPasscode('');
       } catch (e) {
         toast.error((e as Error).message || 'Could not change biometric unlock.');
       } finally {
         setBiometricBusy(false);
       }
     },
-    [setBiometric, toast],
+    [setBiometric, toast, currentPasscode],
   );
 
   const [showAvatarOptions, setShowAvatarOptions] = useState(false);

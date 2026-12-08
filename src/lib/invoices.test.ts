@@ -485,7 +485,14 @@ describe('invoiceForReport / invoicesForPatient', () => {
 
   it('returns a patient’s bills newest first', async () => {
     await upsertPrice({ name: CBC, price: 500, actor: 'a' });
-    const first = await raiseInvoice({ patient: PATIENT, issuedBy: 'a' });
+    // Both timestamps are pinned so ordering is deterministic regardless of
+    // when the suite runs. Passing `at` only for `second` used to lean on
+    // "now" being earlier than 2026-11-01, which broke after that date.
+    const first = await raiseInvoice({
+      patient: PATIENT,
+      issuedBy: 'a',
+      at: '2026-10-01T00:00:00.000Z',
+    });
     const second = await raiseInvoice({
       patient: PATIENT,
       issuedBy: 'a',

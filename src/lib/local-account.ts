@@ -42,6 +42,17 @@ export interface LocalAccount {
    */
   lastAttemptAt: number;
   /**
+   * `performance.timeOrigin` of the page load that recorded `lastAttemptAt`, or 0
+   * when unknown (older records).
+   *
+   * While the current page load matches this value, `lastAttemptAt` and
+   * `lockUntil` are compared against a monotonic reading instead of the wall
+   * clock, so changing the device clock mid-session cannot shorten a lockout.
+   * When it does not match, the two timelines cannot be compared safely and the
+   * owed wait is re-anchored instead of trusted.
+   */
+  sessionOrigin: number;
+  /**
    * When and which version of the terms the operator accepted. Kept on the
    * account rather than in settings so "erase all data & delete account" removes
    * the acceptance record along with everything else.
@@ -66,6 +77,29 @@ function lockDurationFor(attempts: number): number {
   return LOCK_STEPS_MS[step];
 }
 
+/** `performance.timeOrigin` for this page load, or 0 where it is unavailable. */
+function currentSessionOrigin(): number {
+  const perf = globalThis.performance;
+  return perf && typeof perf.timeOrigin === 'number' && Number.isFinite(perf.timeOrigin)
+    ? perf.timeOrigin
+    : 0;
+}
+
+/**
+ * A "now" that cannot be moved by changing the device clock.
+ *
+ * `performance.timeOrigin` is fixed when the page loads and `performance.now()`
+ * only ever advances, so their sum keeps moving forward even if the operator
+ * winds the system clock mid-session. Returns null where the monotonic source
+ * does not exist, and callers fall back to the wall clock.
+ */
+function monotonicNow(): number | null {
+  const perf = globalThis.performance;
+  if (!perf || typeof perf.now !== 'function' || typeof perf.timeOrigin !== 'number') return null;
+  const reading = perf.timeOrigin + perf.now();
+  return Number.isFinite(reading) ? reading : null;
+}
+
 /** Fill in lockout fields for accounts written before they existed. */
 function normalize(account: LocalAccount | null): LocalAccount | null {
   if (!account || !account.password) return null;
@@ -74,6 +108,7 @@ function normalize(account: LocalAccount | null): LocalAccount | null {
     failedAttempts: Number.isFinite(account.failedAttempts) ? account.failedAttempts : 0,
     lockUntil: Number.isFinite(account.lockUntil) ? account.lockUntil : 0,
     lastAttemptAt: Number.isFinite(account.lastAttemptAt) ? account.lastAttemptAt : 0,
+    sessionOrigin: Number.isFinite(account.sessionOrigin) ? account.sessionOrigin : 0,
     // An account predating the terms screen is not treated as having accepted
     // something it never saw: these stay empty and re-prompt once on unlock.
     termsAcceptedAt: typeof account.termsAcceptedAt === 'string' ? account.termsAcceptedAt : '',
@@ -115,6 +150,7 @@ export async function createAccount(
     failedAttempts: 0,
     lockUntil: 0,
     lastAttemptAt: 0,
+    sessionOrigin: 0,
     termsAcceptedAt,
     termsVersion: termsAcceptedAt ? TERMS_VERSION : '',
   };
@@ -150,13 +186,42 @@ export async function verifyAccountPassword(password: string): Promise<UnlockRes
   const account = await getAccount();
   if (!account) return { ok: false, reason: 'wrong', attemptsLeft: 0 };
 
+  // Which clock to trust.
+  //
+  // The lockout is measured against time, and on an offline device the wall clock
+  // belongs to whoever is holding it. Winding it *backwards* was caught below;
+  // winding it *forward* was not, and it ended any lockout on the spot — turning
+  // "one attempt per hour" back into "as many attempts as you like", which walks a
+  // 4-digit PIN in under a day.
+  //
+  // The wall clock still governs the ordinary lock check, because that is the
+  // timeline `lockUntil` is written on. On top of it, a monotonic reading runs
+  // inside one page load: `timeOrigin` is fixed at load and `performance.now()`
+  // only advances, so the sum cannot be moved by changing the system clock. If
+  // the wall clock claims the lock has expired but the monotonic clock says it has
+  // not been served in real time, the wall clock has been wound forward and the
+  // lock stands.
   const now = Date.now();
+  const origin = currentSessionOrigin();
+  const mono = origin !== 0 && account.sessionOrigin === origin ? monotonicNow() : null;
+
   if (account.lockUntil > now) {
     return {
       ok: false,
       reason: 'locked',
       unlocksAt: account.lockUntil,
       waitSeconds: Math.ceil((account.lockUntil - now) / 1000),
+    };
+  }
+
+  // Forward tampering: the wall clock says the lock has expired, but real elapsed
+  // time says otherwise. Serve the remainder rather than the claim.
+  if (mono !== null && account.lockUntil > mono) {
+    return {
+      ok: false,
+      reason: 'locked',
+      unlocksAt: account.lockUntil,
+      waitSeconds: Math.ceil((account.lockUntil - mono) / 1000),
     };
   }
 
@@ -168,13 +233,9 @@ export async function verifyAccountPassword(password: string): Promise<UnlockRes
 
   const current = (await getAccount()) ?? account;
 
-  // The lockout is measured against the wall clock, and on an offline device the
-  // wall clock belongs to whoever is holding the phone. Winding it forward used to
-  // end any lockout on the spot, which turns "one attempt per hour" back into "as
-  // many attempts as you like". A reading earlier than the last recorded attempt
-  // cannot be real time, so it is treated as tampering: the wait is served from
-  // now, the penalty is not shortened, and the record is re-anchored so the clock
-  // cannot be walked backwards repeatedly to dodge it.
+  // Backward tampering: a reading earlier than the last recorded attempt cannot be
+  // real time, so the wait is served from now, the penalty is not shortened, and
+  // the record is re-anchored so the clock cannot be walked back repeatedly.
   if (current.lastAttemptAt > now) {
     const owed = lockDurationFor(current.failedAttempts);
     const unlocksAt = Math.max(current.lockUntil, current.lastAttemptAt + owed, now + 1000);
@@ -196,6 +257,7 @@ export async function verifyAccountPassword(password: string): Promise<UnlockRes
         failedAttempts: 0,
         lockUntil: 0,
         lastAttemptAt: 0,
+        sessionOrigin: 0,
       });
     }
     return { ok: true };
@@ -208,6 +270,7 @@ export async function verifyAccountPassword(password: string): Promise<UnlockRes
     failedAttempts,
     lockUntil: lockMs > 0 ? now + lockMs : 0,
     lastAttemptAt: now,
+    sessionOrigin: origin,
   });
 
   if (lockMs > 0) {
