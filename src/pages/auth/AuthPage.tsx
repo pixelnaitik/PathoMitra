@@ -46,7 +46,7 @@ import { cn } from '../../lib/utils';
  */
 
 const inputClass =
-  'h-12 w-full rounded-2xl border border-outline-variant/70 bg-surface px-4 text-[15px] text-on-surface placeholder:text-on-surface-variant focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/25 transition';
+  'ui-field h-12 w-full border border-outline-variant/70 bg-surface px-4 text-[15px] text-on-surface placeholder:text-on-surface-variant focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/25 transition';
 
 /** Digits or the full policy charset — the keypad follows the user's choice. */
 type KeypadMode = 'digits' | 'letters';
@@ -247,22 +247,26 @@ function Shell({ children }: { children: React.ReactNode }) {
             right, leaving a dead strip of photo between them (owner:
             "why so much space in between"). The max-w container gives both
             sides equal breathing room and keeps the pair symmetric. */}
-        <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col items-stretch gap-2 py-6 md:flex-row md:items-center md:gap-10 md:py-0 lg:gap-14">
+        <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col items-stretch gap-2 py-4 md:flex-row md:items-center md:gap-10 md:py-0 lg:gap-14">
           {/* The marketing panel — "PATHOMITRA / Your lab. Offline and encrypted."
               plus the three feature rows — is a website/PC-app affordance only
               (owner decision 2026-10-13): on the phone it just pushed the
               unlock card down, so it is dropped on the native shell. The
               `!isShell` back-button gate above already covers both installed
               shells; this one is Android-only, so desktop keeps the panel. */}
-          {!isNative && <FeaturePanel />}
-          <div className="flex w-full items-center justify-center px-5 py-8 sm:px-8 md:w-auto md:flex-none md:basis-[440px] md:px-0">
+          {!isNative && (
+            <div className="hidden min-w-0 flex-1 md:block">
+              <FeaturePanel />
+            </div>
+          )}
+          <div className="flex w-full items-center justify-center px-4 py-4 sm:px-8 md:w-auto md:flex-none md:basis-[440px] md:px-0">
             <motion.div
               initial={{ opacity: 0, y: 18, scale: 0.98 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
               transition={{ type: 'spring', stiffness: 260, damping: 26 }}
-              className="w-full max-w-md overflow-hidden rounded-4xl border border-[var(--elevated-border)] bg-surface-container-lowest/95 shadow-float backdrop-blur-xl"
+              className="w-full max-w-md overflow-hidden ui-surface border border-[var(--elevated-border)] bg-surface-container-lowest/95 shadow-float backdrop-blur-xl"
             >
-              <div className="flex flex-col p-8 md:p-10">
+              <div className="flex flex-col p-5 sm:p-6 md:p-8">
                 <div className="relative mb-5 self-center">
                   {/* Static halo — stillness reads calmer than a perpetual pulse on a
                       screen people hold a finger against. */}
@@ -581,7 +585,7 @@ function CreateAccountForm() {
           disabled={
             busy || !name.trim() || !isValidPasscode(password) || !confirm || !acceptedTerms
           }
-          className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-primary text-[15px] font-semibold text-on-primary shadow-card transition hover:brightness-110 disabled:opacity-50"
+          className="flex h-12 w-full items-center justify-center gap-2 ui-control bg-primary text-[15px] font-semibold text-on-primary shadow-card transition hover:brightness-110 disabled:opacity-50"
         >
           {busy ? <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" /> : null}
           {busy ? 'Creating…' : 'Create account'}
@@ -736,7 +740,7 @@ function UnlockForm() {
           onClick={doPassword}
           disabled={busy || locked || !canAttemptUnlock(password)}
           className={cn(
-            'flex h-12 w-full items-center justify-center gap-2 rounded-full text-[15px] font-semibold transition',
+            'flex h-12 w-full items-center justify-center gap-2 ui-control text-[15px] font-semibold transition',
             // A 50%-opacity brand button reads as a rendering fault. A neutral
             // resting state reads as "waiting for your passcode" instead.
             busy || locked || !canAttemptUnlock(password)
@@ -757,7 +761,7 @@ function UnlockForm() {
             className={cn(
               // Quiet text action: a second full-size pill competed with Unlock
               // for the same "press me" signal.
-              'mx-auto flex h-10 items-center justify-center gap-2 rounded-full px-4 text-[13.5px] font-semibold transition',
+              'mx-auto flex h-10 items-center justify-center gap-2 ui-control px-4 text-[13.5px] font-semibold transition',
               locked
                 ? 'cursor-not-allowed text-on-surface-variant/60'
                 : 'text-on-surface-variant hover:bg-surface-container hover:text-on-surface',
@@ -805,7 +809,7 @@ export default function AuthPage() {
           <button
             type="button"
             onClick={() => window.location.reload()}
-            className="mt-6 inline-flex w-full items-center justify-center gap-2 rounded-full bg-primary px-6 py-3 text-sm font-bold text-on-primary transition active:scale-[0.98]"
+            className="mt-6 inline-flex w-full items-center justify-center gap-2 ui-control bg-primary px-6 py-3 text-sm font-bold text-on-primary transition active:scale-[0.98]"
           >
             <RefreshCw className="h-4 w-4" aria-hidden="true" />
             Try again

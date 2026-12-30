@@ -55,7 +55,6 @@ import {
   TextInput,
   useToast,
 } from './ui';
-import { cn } from '../lib/utils';
 import {
   DEFAULT_PATHOLOGY_TESTS,
   findTestInfo,
@@ -350,36 +349,31 @@ export function ManageTestsPanel({ customTests, onCustomTestsChange, actor }: Pr
   return (
     <div className="space-y-6">
       <div>
-        <h3 className="mb-1 text-xl font-bold text-primary">Manage Tests</h3>
+        <h3 className="ui-section-title mb-1">Manage Tests</h3>
         <p className="text-sm text-on-surface-variant">
-          Every test and package the lab can bill for, with its price and whether it may still be
-          ordered. {stats.priced} of {stats.total} priced — {stats.own} at your own rate,
-          {stats.suggested > 0
-            ? ` ${stats.suggested} still on the app's suggested market rate.`
-            : ' none left on the suggested rate.'}
-          {stats.hidden > 0 ? ` ${stats.hidden} hidden from new orders.` : ''}
+          {stats.priced} of {stats.total} priced · {stats.own} set by your lab
+          {stats.suggested > 0 ? ` · ${stats.suggested} suggested rates` : ''}
+          {stats.hidden > 0 ? ` · ${stats.hidden} hidden` : ''}
         </p>
         {absorbedCount > 0 && (
           <p className="mt-1 text-xs text-on-surface-variant">
-            The {absorbedCount} component tests inside packages are not listed — a package is billed
-            as one test, so price the package (CBC, WIDAL, LIPID PROFILE …) rather than its parts.
-            They stay searchable inside each package's own editor.
+            Edit component tests inside their packages. Each package is billed as one item.
           </p>
         )}
       </div>
 
       {/* Toolbar */}
-      <Card pad="sm">
-        <div className="flex flex-col gap-3 fold:flex-row fold:items-center">
+      <section className="tests-toolbar" aria-label="Test catalogue controls">
+        <div className="tests-search-row">
           <SearchField
             className="flex-1"
             value={query}
             onChange={e => setQuery(e.target.value)}
             onClear={() => setQuery('')}
-            placeholder="Search tests — H.D.L., hemoglobin, typhoid…"
+            placeholder="Search tests"
             aria-label="Search tests"
           />
-          <div className="flex flex-wrap gap-2">
+          <div className="test-create-actions">
             <Button variant="brand" size="md" onClick={() => setAddOpen(true)}>
               <Plus className="h-4 w-4" aria-hidden="true" />
               Add test
@@ -391,13 +385,13 @@ export function ManageTestsPanel({ customTests, onCustomTestsChange, actor }: Pr
           </div>
         </div>
 
-        <div className="mt-3 flex flex-wrap items-center gap-2">
+        <div className="tests-filter-row">
           <SegmentedFilter filter={filter} onChange={setFilter} />
           <Select
             aria-label="Filter by category"
             value={category}
             onChange={e => setCategory(e.target.value)}
-            className="h-9 w-auto text-xs"
+            className="w-full"
           >
             <option value="">All categories</option>
             {categories.map(c => (
@@ -406,20 +400,22 @@ export function ManageTestsPanel({ customTests, onCustomTestsChange, actor }: Pr
               </option>
             ))}
           </Select>
-          <Button variant="ghost" size="sm" onClick={() => setBulkOpen(true)}>
+        </div>
+        <div className="test-utility-actions">
+          <Button variant="outline" onClick={() => setBulkOpen(true)}>
             <BadgePercent className="h-4 w-4" aria-hidden="true" />
             Bulk price
           </Button>
-          <Button variant="ghost" size="sm" onClick={printPriceList}>
+          <Button variant="outline" onClick={printPriceList}>
             <Printer className="h-4 w-4" aria-hidden="true" />
             Print list
           </Button>
-          <Button variant="ghost" size="sm" onClick={exportCsv}>
+          <Button variant="outline" onClick={exportCsv}>
             <FileDown className="h-4 w-4" aria-hidden="true" />
             Export CSV
           </Button>
         </div>
-      </Card>
+      </section>
 
       {/* Billing defaults */}
       <Disclosure
@@ -760,23 +756,12 @@ function SegmentedFilter({
     { id: 'custom', label: "Lab's own" },
   ];
   return (
-    <div className="flex flex-wrap gap-1 rounded-full bg-surface-container p-1">
-      {items.map(item => (
-        <button
-          key={item.id}
-          type="button"
-          onClick={() => onChange(item.id)}
-          className={cn(
-            'rounded-full px-3 py-1 text-xs font-semibold transition-colors',
-            filter === item.id
-              ? 'bg-primary text-on-primary'
-              : 'text-on-surface-variant hover:text-on-surface',
-          )}
-        >
-          {item.label}
-        </button>
-      ))}
-    </div>
+    <Select aria-label="Filter by status" value={filter} onChange={event => {
+      const item = items.find(option => option.id === event.target.value);
+      if (item) onChange(item.id);
+    }}>
+      {items.map(item => <option key={item.id} value={item.id}>{item.label === 'All' ? 'All statuses' : item.label}</option>)}
+    </Select>
   );
 }
 

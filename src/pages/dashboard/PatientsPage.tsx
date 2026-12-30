@@ -14,7 +14,7 @@ import {
   limit,
   db,
 } from '../../data/fs';
-import { deletePatientCascade } from '../../lib/cascades';
+import { archivePatient } from '../../lib/record-lifecycle';
 import {
   allocatePatientId,
   findProbableDuplicates,
@@ -29,6 +29,7 @@ import {
   toPatientDoc,
   toPatientUpdateDoc,
   operatorStamp,
+  patientAgeLabel,
   dueOf,
   toPatientDueDoc,
   type PatientDueInput,
@@ -152,6 +153,7 @@ export default function PatientsPage({
   const [searchTerm, setSearchTerm] = useState('');
   /** "Only the ones who owe us" — the counter's view of the same list. */
   const [duesOnly, setDuesOnly] = useState(false);
+  const [showArchived, setShowArchived] = useState(false);
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -252,6 +254,7 @@ export default function PatientsPage({
   const [formData, setFormData] = useState({
     name: '',
     age: '',
+    ageUnit: 'years' as 'years' | 'months' | 'days',
     gender: 'male',
     phone: '',
     doctorName: '',
@@ -483,6 +486,7 @@ export default function PatientsPage({
     setFormData({
       name: '',
       age: '',
+      ageUnit: 'years' as 'years' | 'months' | 'days',
       gender: 'male',
       phone: '',
       doctorName: '',
@@ -503,7 +507,8 @@ export default function PatientsPage({
   const filteredPatients = useMemo(() => {
     // Dues first: the search then narrows whatever is left, so "sharma" inside
     // "with dues" finds the owing Sharmas rather than every Sharma.
-    const owing = duesOnly ? patients.filter(p => dueOf(p) > 0) : patients;
+    const visible = patients.filter(p => Boolean(p.archivedAt) === showArchived);
+    const owing = duesOnly ? visible.filter(p => dueOf(p) > 0) : visible;
     if (!deferredSearch) return owing;
     const terms = deferredSearch.split(/\s+/).filter(Boolean);
     return owing.filter(p => {
@@ -520,7 +525,7 @@ export default function PatientsPage({
         .toLowerCase();
       return terms.every(term => haystack.includes(term));
     });
-  }, [patients, deferredSearch, duesOnly]);
+  }, [patients, deferredSearch, duesOnly, showArchived]);
 
   const searching = deferredSearch.length > 0 && filteredPatients.length === 0;
   // The old 250-record walk ceiling is gone on purpose: the local store already
@@ -711,7 +716,8 @@ export default function PatientsPage({
     setEditingPatient(patient);
     setFormData({
       name: patient.name || '',
-      age: patient.age ? patient.age.toString() : '',
+      age: String(patient.age ?? ''),
+      ageUnit: patient.ageUnit ?? 'years',
       gender: patient.gender || 'male',
       phone: patient.phone || '',
       doctorName: patient.doctorName || '',
@@ -722,9 +728,9 @@ export default function PatientsPage({
   };
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col md:flex-row justify-between gap-4">
-        <div className="flex flex-col sm:flex-row flex-1 max-w-lg items-stretch gap-2">
+    <div className="ui-work-page">
+      <div className="ui-list-toolbar" role="group" aria-label="Patients filters and actions">
+        <div className="ui-list-filters">
           <SearchField
             className="flex-1"
             placeholder="Search patients by name..."
@@ -745,7 +751,7 @@ export default function PatientsPage({
             className="z-30 w-full sm:w-60"
           />
         </div>
-        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto shrink-0">
+        <div className="ui-list-actions">
           <Button
             variant={duesOnly ? 'brand' : 'outline'}
             size="sm"
@@ -756,14 +762,21 @@ export default function PatientsPage({
             <Wallet className="mr-2 h-4 w-4" aria-hidden="true" />
             With dues{dueCount > 0 ? ` (${dueCount})` : ''}
           </Button>
+          <Button
+            variant={showArchived ? 'brand' : 'outline'}
+            size="sm"
+            onClick={() => setShowArchived(value => !value)}
+          >
+            {showArchived ? 'Active patients' : 'Archived patients'}
+          </Button>
           <Button variant="outline" size="sm" onClick={exportFilteredCsv}>
             <FileSpreadsheet className="mr-2 h-4 w-4" aria-hidden="true" />
             Export CSV
           </Button>
           {role !== 'guest' && (
-            <Button variant="brand" size="sm" shine onClick={() => setIsModalOpen(true)}>
+            <Button variant="brand" size="md" onClick={() => setIsModalOpen(true)}>
               <UserPlus className="mr-1.5 h-4 w-4" />
-              Register Patient
+              Register patient
             </Button>
           )}
         </div>
@@ -823,7 +836,7 @@ export default function PatientsPage({
         <>
           <Card pad="none" className="hidden md:block overflow-hidden">
             <div className="overflow-x-auto">
-              <table className="w-full text-left">
+              <table className="ui-table text-left">
                 <thead>
                   <tr className="bg-surface-container-low/60 border-b border-outline-variant/40">
                     <th className="px-6 py-3.5 text-[11px] font-semibold uppercase tracking-[0.06em] text-on-surface-variant">
@@ -866,7 +879,7 @@ export default function PatientsPage({
                       </td>
                       <td className="px-6 py-4">
                         <div className="flex items-center gap-2">
-                          <StatusPill tone="neutral">{patient.age}y</StatusPill>
+                          <StatusPill tone="neutral">{patientAgeLabel(patient)}</StatusPill>
                           <StatusPill tone="accent" className="capitalize">
                             {patient.gender}
                           </StatusPill>
@@ -909,7 +922,7 @@ export default function PatientsPage({
                                   e.stopPropagation();
                                   setPatientToDelete(patient);
                                 }}
-                                aria-label={`Delete ${patient.name}`}
+                                aria-label={`Archive ${patient.name}`}
                                 className="rounded-full p-2 text-on-surface-variant transition-colors hover:bg-error-container hover:text-error"
                               >
                                 <Trash2 className="w-4 h-4" />
@@ -953,7 +966,7 @@ export default function PatientsPage({
                     title={patient.name}
                     subtitle={
                       <>
-                        {`${patient.age}y · ${patient.gender} · ${new Date(patient.createdAt).toLocaleDateString('en-IN')}`}
+                        {`${patientAgeLabel(patient)} · ${patient.gender} · ${new Date(patient.createdAt).toLocaleDateString('en-IN')}`}
                         {dueOf(patient) > 0 && (
                           <span className="mt-1 block text-[12px] font-bold text-error">
                             Due {formatMoney(dueOf(patient))}
@@ -993,7 +1006,7 @@ export default function PatientsPage({
                             <Edit2 className="w-4 h-4" />
                           </IconButton>
                           <IconButton
-                            label={`Delete ${patient.name}`}
+                            label={`Archive ${patient.name}`}
                             size="sm"
                             className="text-on-surface-variant hover:bg-error-container hover:text-error"
                             onClick={e => {
@@ -1115,14 +1128,27 @@ export default function PatientsPage({
               />
             </Field>
             <div className="grid grid-cols-2 gap-4">
-              <Field label="Age" required>
+              <Field label="Age (leave blank if unknown)">
                 <TextInput
                   type="number"
                   inputMode="numeric"
                   value={formData.age}
                   onChange={e => setFormData({ ...formData, age: e.target.value })}
                   placeholder="Age"
+                  min={0}
+                  step={1}
                 />
+                <Select
+                  aria-label="Age unit"
+                  value={formData.ageUnit}
+                  onChange={e =>
+                    setFormData({ ...formData, ageUnit: e.target.value as typeof formData.ageUnit })
+                  }
+                >
+                  <option value="years">Years</option>
+                  <option value="months">Months</option>
+                  <option value="days">Days</option>
+                </Select>
               </Field>
               <Field label="Gender">
                 <Select
@@ -1426,24 +1452,17 @@ export default function PatientsPage({
       <ConfirmSheet
         open={!!patientToDelete}
         onClose={() => setPatientToDelete(null)}
-        title="Delete Patient"
-        message={`Are you sure you want to delete ${patientToDelete?.name}? This action cannot be undone.`}
-        onConfirm={async () => {
+        title="Archive patient"
+        confirmLabel="Archive"
+        message={`Archive ${patientToDelete?.name ?? 'this patient'}? You can still find their record under Archived patients.`}
+        onConfirmReason={async reason => {
           if (!patientToDelete) return;
-          const path = 'patients';
           try {
-            const patientId = patientToDelete.id;
-
-            // Removes the patient together with their reports, public mirrors,
-            // staff notes and invoices in committed batches, so a partial
-            // failure cannot leave orphaned records behind.
-            await deletePatientCascade(patientId);
-
+            await archivePatient(patientToDelete.id, operatorStamp(user), reason);
             setPatientToDelete(null);
-            toast.success(`${patientToDelete.name} and their records removed.`);
+            toast.success('Patient archived. Reports and bills are retained.');
           } catch (err) {
-            handleFirestoreError(err, OperationType.DELETE, path);
-            toast.error('Delete failed — nothing was removed.');
+            toast.error(err instanceof Error ? err.message : 'Could not archive the patient.');
           }
         }}
       />

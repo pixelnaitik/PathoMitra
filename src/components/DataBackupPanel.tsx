@@ -22,12 +22,11 @@ import {
   Bug,
   CheckCircle2,
   DatabaseBackup,
+  Lock,
   Download,
   FolderOpen,
-  Lock,
   RefreshCw,
   Share2,
-  ShieldCheck,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -46,8 +45,10 @@ import {
   createBackup,
   deleteBackup,
   listBackups,
-  restoreBackupByName,
-  restoreBackupFromText,
+  previewRestoreByName,
+  previewRestoreFromText,
+  restoreBackup,
+  type RestorePreview,
   shareBackup,
   type BackupSummary,
 } from '../lib/backup';
@@ -90,7 +91,10 @@ export default function DataBackupPanel() {
    * leaves this app, and it usually leaves through the share sheet.
    */
   const [seal, setSeal] = useState(true);
+  const [restorePreview, setRestorePreview] = useState<RestorePreview | null>(null);
   const [passphrase, setPassphrase] = useState('');
+  const [recoveryPassphrase, setRecoveryPassphrase] = useState('');
+  const [recoveryConfirmation, setRecoveryConfirmation] = useState('');
   const [passphraseAgain, setPassphraseAgain] = useState('');
   /**
    * A snapshot that turned out to be sealed while restoring. Holds where the text
@@ -176,17 +180,13 @@ export default function DataBackupPanel() {
     const target = sealed;
     if (!target) return;
     run('Restore', async () => {
-      const result =
+      const preview =
         target.source === 'file'
-          ? await restoreBackupByName(target.value, unlock)
-          : await restoreBackupFromText(target.value, unlock);
+          ? await previewRestoreByName(target.value, unlock)
+          : await previewRestoreFromText(target.value, unlock);
+      setRestorePreview(preview);
       setSealed(null);
       setUnlock('');
-      toast.success(
-        `Restored ${result.totalRecords} records from ${target.label}` +
-          (result.skipped.length ? ` (skipped ${result.skipped.join(', ')})` : ''),
-      );
-      await refresh();
     });
   };
 
@@ -219,11 +219,7 @@ export default function DataBackupPanel() {
     await run(pending.kind === 'restore' ? 'Restore' : 'Delete', async () => {
       if (pending.kind === 'restore') {
         try {
-          const result = await restoreBackupByName(file.fileName!);
-          toast.success(
-            `Restored ${result.totalRecords} records from ${file.fileName}` +
-              (result.skipped.length ? ` (skipped ${result.skipped.join(', ')})` : ''),
-          );
+          setRestorePreview(await previewRestoreByName(file.fileName!));
         } catch (err) {
           if (err instanceof PassphraseRequiredError) {
             // The file is fine — it is sealed. Ask for the passphrase instead of
@@ -252,8 +248,7 @@ export default function DataBackupPanel() {
       // kept for the passphrase retry — a sealed file cannot be re-read by name.
       const text = await file.text();
       try {
-        const result = await restoreBackupFromText(text);
-        toast.success(`Restored ${result.totalRecords} records from ${file.name}.`);
+        setRestorePreview(await previewRestoreFromText(text));
       } catch (err) {
         if (err instanceof PassphraseRequiredError) {
           setSealed({ label: file.name, source: 'text', value: text });
@@ -300,41 +295,30 @@ export default function DataBackupPanel() {
   return (
     <div className="space-y-6">
       <div>
-        <h3 className="text-xl font-bold text-primary mb-1">Data &amp; Diagnostics</h3>
+        <h3 className="ui-section-title mb-1">Data &amp; Diagnostics</h3>
         <p className="text-sm text-on-surface-variant">
-          Everything in PathoMitra is stored on this device only. Back it up yourself — there is no
-          server that can restore it for you.
+          Your lab records are stored on this device. Keep a current backup somewhere separate.
         </p>
       </div>
 
       {/* ---------------- Backup ---------------- */}
-      <Card pad="lg">
+      <Card pad="none" className="settings-section">
         <SectionTitle title="Backup" />
-        <div className="flex items-start gap-3 rounded-2xl bg-surface-container-low p-4">
-          <ShieldCheck className="w-5 h-5 shrink-0 text-success" aria-hidden="true" />
-          <p className="text-sm text-on-surface-variant leading-relaxed">
-            A snapshot holds patients, reports, notes, invoices, doctors, settings and alert state.
-            It deliberately does <strong className="text-on-surface">not</strong> contain your
-            unlock password — that lives in the device&apos;s encrypted keystore and can never be
-            exported.
-          </p>
-        </div>
+        <p className="mb-4 text-sm text-on-surface-variant">Backups include lab records and preferences. Your unlock passcode stays on this device.</p>
 
         {/* Sealing is the default because this file is the one copy of the lab that
             regularly leaves the device — and an unsealed copy is every patient in
             readable text the moment it lands in someone else&apos;s cloud or on a
             pen drive. The passphrase is not recoverable, so the trade-off is said
             out loud here rather than discovered during a restore. */}
-        <div className="mt-4 rounded-2xl border border-outline-variant/30 bg-surface-container-low p-4 space-y-3">
+        <div className="space-y-3">
           <div className="flex items-center justify-between gap-4">
             <div>
-              <h4 className="text-sm font-bold text-primary flex items-center gap-2">
-                <Lock className="w-4 h-4" aria-hidden="true" /> Encrypt this backup
+              <h4 className="text-sm font-semibold text-on-surface">
+                Encrypt this backup
               </h4>
               <p className="mt-1 text-xs text-on-surface-variant">
-                Seals the file with AES-256 using a passphrase you choose.{' '}
-                <strong className="text-on-surface">There is no recovery</strong> — lose the
-                passphrase and the snapshot cannot be opened, so store it apart from the file.
+                <strong>Keep the passphrase separately.</strong> You will need it to restore this file.
               </p>
             </div>
             <Switch checked={seal} onChange={setSeal} label="Encrypt this backup" />
@@ -445,7 +429,7 @@ export default function DataBackupPanel() {
                 onClick={handleUnlockRestore}
                 disabled={busy || !unlock}
               >
-                Unlock &amp; restore
+                Unlock and preview
               </Button>
               <Button
                 variant="ghost"
@@ -547,7 +531,7 @@ export default function DataBackupPanel() {
       </Card>
 
       {/* ---------------- Storage policy ---------------- */}
-      <Card pad="lg">
+      <Card pad="none" className="settings-section">
         <SectionTitle title="Where exported files are written" />
         <div className="flex items-start justify-between gap-4">
           <div className="flex items-start gap-3 min-w-0">
@@ -584,7 +568,7 @@ export default function DataBackupPanel() {
       </Card>
 
       {/* ---------------- Diagnostics ---------------- */}
-      <Card pad="lg">
+      <Card pad="none" className="settings-section">
         <SectionTitle title="Diagnostics" />
         <p className="text-sm text-on-surface-variant leading-relaxed">
           The app keeps the last {crashes.length > 0 ? crashes.length : 'up to 50'} captured
@@ -657,6 +641,7 @@ export default function DataBackupPanel() {
         open={pending !== null}
         onClose={() => setPending(null)}
         onConfirm={() => void confirmPending()}
+        confirmVariant={pending?.kind === 'restore' ? 'brand' : 'danger'}
         title={
           pending?.kind === 'restore'
             ? 'Restore this backup?'
@@ -666,7 +651,7 @@ export default function DataBackupPanel() {
         }
         message={
           pending?.kind === 'restore'
-            ? 'Records are matched by id and added or overwritten; nothing already on this device is deleted. If a patient or report exists with newer data, the backup replaces it.'
+            ? 'Review which records can be added. Existing records are kept.'
             : pending?.kind === 'delete'
               ? "This removes the snapshot from the app's storage. Any copy you shared elsewhere is unaffected."
               : 'Removes every recorded failure from this device. Do it after sending the log to support.'
@@ -680,6 +665,77 @@ export default function DataBackupPanel() {
         }
       />
 
+      <ConfirmSheet
+        open={!!restorePreview}
+        title="Review backup recovery"
+        confirmVariant="brand"
+        confirmLabel="Recover missing records"
+        loading={busy || restorePreview?.newRecords === 0 || !!restorePreview?.missingLinks}
+        onClose={() => {
+          setRestorePreview(null);
+          setRecoveryPassphrase('');
+          setRecoveryConfirmation('');
+        }}
+        message={
+          restorePreview && (
+            <div className="space-y-2">
+              <p>Backup from {new Date(restorePreview.backup.createdAt).toLocaleString()}.</p>
+              <p>
+                {restorePreview.newRecords} records can be recovered. {restorePreview.conflicts}{' '}
+                matching records on this device will be kept.
+              </p>
+              <p>
+                When this device already has records, recovery first makes an encrypted copy of
+                them.
+              </p>
+              <label className="block">
+                Recovery copy passphrase
+                <input
+                  className="mt-1 w-full rounded-lg border border-outline px-3 py-2"
+                  type="password"
+                  autoComplete="new-password"
+                  value={recoveryPassphrase}
+                  onChange={event => setRecoveryPassphrase(event.target.value)}
+                />
+              </label>
+              <label className="block">
+                Repeat recovery copy passphrase
+                <input
+                  className="mt-1 w-full rounded-lg border border-outline px-3 py-2"
+                  type="password"
+                  autoComplete="new-password"
+                  value={recoveryConfirmation}
+                  onChange={event => setRecoveryConfirmation(event.target.value)}
+                />
+              </label>
+              {restorePreview.missingLinks > 0 && <p className="font-semibold">Recovery blocked. There are {restorePreview.missingLinks} missing links to patients, reports, or report settings. Select a complete backup.</p>}
+              {restorePreview.skipped.length > 0 && (
+                <p>Unrecognized sections: {restorePreview.skipped.join(', ')}.</p>
+              )}
+            </div>
+          )
+        }
+        onConfirm={() =>
+          void run('Restore', async () => {
+            if (!restorePreview || restorePreview.missingLinks) return;
+            if ((records ?? 1) > 0) {
+              const problem = validateBackupPassphrase(recoveryPassphrase);
+              if (problem) throw new Error(problem);
+              if (recoveryPassphrase !== recoveryConfirmation)
+                throw new Error('The recovery copy passphrases do not match.');
+              await createBackup({ passphrase: recoveryPassphrase });
+            }
+            const result = await restoreBackup(restorePreview.backup);
+            setRecoveryPassphrase('');
+            setRecoveryConfirmation('');
+            setRestorePreview(null);
+            await refresh();
+            toast.success(
+              `Recovered ${result.totalRecords} missing records. Kept ${result.conflicts} existing records.`,
+            );
+          })
+        }
+      />
       <ConfirmSheet
         open={confirmingPublicOn}
         onClose={() => setConfirmingPublicOn(false)}

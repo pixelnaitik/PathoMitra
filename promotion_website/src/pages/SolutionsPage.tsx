@@ -30,7 +30,7 @@ function BulletList({ items, dotClass, textClass }: { items: string[]; dotClass:
 
 export default function SolutionsPage() {
   return (
-    <div className="min-h-dvh bg-background selection:bg-secondary-container selection:text-on-secondary-container">
+    <div className="min-h-svh bg-background selection:bg-secondary-container selection:text-on-secondary-container">
       <PageTransition>
         <Header />
         <main id="main-content" className="pt-24 pb-16">

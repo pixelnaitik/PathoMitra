@@ -47,9 +47,9 @@ describe('toPatientDoc', () => {
   });
 
   it('refuses to write NaN, negative or impossible ages', () => {
-    expect(toPatientDoc({ ...form, age: 'abc' }).age).toBe(0);
-    expect(toPatientDoc({ ...form, age: '-5' }).age).toBe(0);
-    expect(toPatientDoc({ ...form, age: 9999 }).age).toBe(150);
+    expect(() => toPatientDoc({ ...form, age: 'abc' })).toThrow();
+    expect(() => toPatientDoc({ ...form, age: '-5' })).toThrow();
+    expect(() => toPatientDoc({ ...form, age: 9999 })).toThrow();
     expect(toPatientDoc({ ...form, age: 2 }).age).toBe(2);
   });
 

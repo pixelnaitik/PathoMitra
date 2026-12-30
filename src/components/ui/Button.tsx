@@ -1,6 +1,6 @@
 /**
  * Shared <Button> — the single source of truth for pressable actions.
- * Pill-shaped, spring-press feedback, six variants, three sizes.
+ * Shared shapes, focus states and touch targets.
  */
 import { forwardRef, type ButtonHTMLAttributes } from 'react';
 import { Loader2 } from 'lucide-react';
@@ -76,7 +76,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
         onClick?.(e);
       }}
       className={cn(
-        'group inline-flex select-none items-center justify-center whitespace-nowrap rounded-full font-semibold',
+        'group inline-flex select-none items-center justify-center ui-control whitespace-nowrap font-semibold',
         'disabled:pointer-events-none disabled:opacity-50',
         loading && 'cursor-wait disabled:opacity-100',
         VARIANTS[variant],
@@ -126,7 +126,7 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(functio
         onClick?.(e);
       }}
       className={cn(
-        'group inline-flex shrink-0 select-none items-center justify-center rounded-full',
+        'group inline-flex shrink-0 select-none items-center justify-center ui-control ui-icon-button',
         'disabled:pointer-events-none disabled:opacity-50',
         VARIANTS[variant],
         box,

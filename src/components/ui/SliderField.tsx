@@ -82,20 +82,11 @@ export function SliderField({
   };
 
   return (
-    <div className={cn('space-y-1.5', disabled && 'opacity-60', className)}>
-      <div className="flex items-baseline justify-between gap-3">
+    <div className={cn('ui-slider space-y-1.5', disabled && 'opacity-60', className)}>
+      <div>
         <label htmlFor={id} className="block text-[13px] font-semibold text-on-surface-variant">
           {labelOverride ?? spec.label}
         </label>
-        <span
-          className={cn(
-            'font-mono text-xs font-bold tabular-nums',
-            error ? 'text-error' : 'text-on-surface',
-          )}
-          aria-hidden="true"
-        >
-          {formatFieldValue(spec, value)}
-        </span>
       </div>
 
       <div className={cn('flex items-center gap-3', shaking && 'animate-shake-x')}>
@@ -116,7 +107,7 @@ export function SliderField({
         <input
           type="number"
           className={cn(
-            'slider-field h-9 w-[74px] shrink-0 rounded-xl border bg-surface-container-low px-2 text-center font-mono text-[13px] tabular-nums text-on-surface',
+            'ui-field slider-field h-10 w-[4.5rem] shrink-0 border bg-surface-container-low px-2 text-center font-mono text-[13px] tabular-nums text-on-surface',
             'transition-[border-color,box-shadow] hover:border-outline focus:border-accent focus:outline-none',
             error ? 'border-error' : 'border-outline-variant',
           )}
@@ -153,7 +144,7 @@ export function SliderField({
         </p>
       ) : (
         (hintOverride ?? spec.hint) && (
-          <p className="text-xs leading-snug text-on-surface-variant">
+          <p className="text-xs font-medium leading-snug text-on-surface-variant">
             {hintOverride ?? spec.hint}
             {(atMin || atMax) && (
               <span className="text-on-surface-variant/80">

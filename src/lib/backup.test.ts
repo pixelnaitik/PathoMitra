@@ -36,7 +36,7 @@ vi.mock('../data', () => ({
   isShell: false,
 }));
 
-import { restoreBackup, createBackup, backupFileName, type BackupFile } from './backup';
+import { previewRestore, restoreBackup, createBackup, backupFileName, type BackupFile } from './backup';
 import { getPriceList, priceKey, resetPriceListCache } from './price-list';
 
 type Store = Record<string, Record<string, unknown>>;
@@ -123,6 +123,35 @@ describe('restoreBackup (P0.9 — atomic, validated, honest)', () => {
     expect(result.skipped).toEqual(['billingModule']);
     expect(repo.store.patients.p1).toMatchObject({ name: 'Asha' });
     expect(repo.store.billingModule).toBeUndefined();
+  });
+
+  it('previews old records and keeps newer matching records during recovery', async () => {
+    const repo = makeRepo(undefined, { reports: { existing: { status: 'final', version: 3 } } });
+    h.repo = repo;
+    const backup = makeBackup({
+      reports: [
+        { id: 'existing', status: 'final', version: 1 },
+        { id: 'missing', status: 'draft' },
+      ],
+    });
+
+    expect(await previewRestore(backup)).toMatchObject({ newRecords: 1, conflicts: 1 });
+    expect(repo.store.reports.missing).toBeUndefined();
+    expect(await restoreBackup(backup)).toMatchObject({ totalRecords: 1, conflicts: 1 });
+    expect(repo.store.reports.existing).toMatchObject({ version: 3 });
+    expect(repo.store.reports.missing).toMatchObject({ status: 'draft' });
+  });
+
+  it('blocks recovery of orphan reports before writing any records', async () => {
+    const repo = makeRepo();
+    h.repo = repo;
+    const backup = makeBackup({
+      patients: [{ id: 'other', name: 'Other patient' }],
+      reports: [{ id: 'r1', patientId: 'missing', status: 'draft' }],
+    });
+    expect(await previewRestore(backup)).toMatchObject({ missingLinks: 1 });
+    await expect(restoreBackup(backup)).rejects.toThrow(/missing linked/);
+    expect(repo.store.patients?.other).toBeUndefined();
   });
 
   it('rejects a malformed document before a single write reaches the store', async () => {

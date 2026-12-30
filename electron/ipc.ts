@@ -22,6 +22,7 @@ import { deleteSecret, getSecret, setSecret } from './keyring';
 import { isRendererCredentialAccount } from '../src/lib/renderer-credentials';
 import type { EntityName } from '../src/data/types';
 import { printPdfFile } from './print';
+import { isShellUrl } from './shell-url';
 import { type PrintJobRequest, type PrintJobResult, listPrinters, printJob } from './print-window';
 
 /**
@@ -252,23 +253,9 @@ function saveFile(args: SaveArgs): { name: string; uri: string; path: string; is
  * The path allow-lists and `assertEntity` guard *what* may be asked for; nothing
  * else in this file guarded *who* may ask.
  */
-const TRUSTED_SENDER_ORIGIN = 'pathomitra://app';
-
-/** True only for the app's own top-level page, in the main window. */
 function isTrustedSender(event: Electron.IpcMainInvokeEvent): boolean {
   const frame = event.senderFrame;
-  // `senderFrame` is null when the frame has already been destroyed — that call
-  // cannot be attributed to anybody, so it is refused rather than assumed safe.
-  if (!frame) return false;
-  try {
-    // Origin equality, not a prefix test. `href.startsWith('pathomitra://app')`
-    // also accepts `pathomitra://app.evil/x` and `pathomitra://appevil/x`. CSP
-    // currently stops such a frame from existing, but this is the single gate on
-    // every clinical channel and must not depend on that.
-    return new URL(frame.url).origin === TRUSTED_SENDER_ORIGIN;
-  } catch {
-    return false;
-  }
+  return frame !== null && frame === event.sender.mainFrame && isShellUrl(frame.url);
 }
 
 /**

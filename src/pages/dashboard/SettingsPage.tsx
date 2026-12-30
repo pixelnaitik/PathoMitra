@@ -7,7 +7,6 @@ import {
   Shield,
   ShieldCheck,
   KeyRound,
-  Save,
   Check,
   FileSignature,
   Activity,
@@ -19,7 +18,6 @@ import {
   Redo2,
   RotateCcw,
   SlidersHorizontal,
-  FileDown,
   AlertTriangle,
   DatabaseBackup,
   ImagePlus,
@@ -35,22 +33,22 @@ import {
   Button,
   IconButton,
   ConfirmSheet,
+  SaveBar,
+  Select,
+  Field,
+  TextInput,
+  FormActions,
   useToast,
 } from '../../components/ui';
 import { cn } from '../../lib/utils';
+import { WORKSPACE_NAVIGATION } from '../../lib/workspace-navigation';
 import AvatarIcon from '../../components/AvatarIcon';
 import { avatarPresetLabel } from '../../components/avatarPresets';
 import ReportPreview from '../../components/ReportPreview';
 import { ReportSettingsPanel } from '../../components/ReportSettingsPanel';
 import { PrivacyPolicySheet } from '../../components/PrivacyPolicy';
 import DataBackupPanel from '../../components/DataBackupPanel';
-import {
-  readSettings,
-  writeSettings,
-  readCustomTests,
-  writeCustomTests,
-  type LabSettings,
-} from '../../lib/settings';
+import { readSettings, writeSettings, readCustomTests, type LabSettings } from '../../lib/settings';
 import { processLogoFile } from '../../lib/brand-logo';
 import { RECOMMENDED_LAYOUT_DEFAULTS } from '../../lib/report-layout';
 import { buildReportLegalLines } from '../../lib/report-compliance';
@@ -249,6 +247,7 @@ export default function SettingsPage({
     role,
     eraseAllData,
     changePassword,
+    renameAccount,
     setBiometric,
     biometricEnabled,
     biometricAvailable,
@@ -260,7 +259,6 @@ export default function SettingsPage({
   );
   const [activeTemplateTab, setActiveTemplateTab] = useState<'print' | 'share'>('print');
   const [saving, setSaving] = useState(false);
-  const [saved, setSaved] = useState(false);
   const [settingsSheetOpen, setSettingsSheetOpen] = useState(false);
   const [openingSample, setOpeningSample] = useState(false);
   // Security tab: privacy-policy modal + account/data erasure (Play requires a
@@ -387,7 +385,7 @@ export default function SettingsPage({
   // ---- App logo (branding) ----------------------------------------------
   // The file is validated + downscaled in the browser (lib/brand-logo) and
   // held in formData like every other setting: nothing is applied until
-  // Save Changes, so a rejected upload or a abandoned form can never leave a
+  // Save changes, so a rejected upload or a abandoned form can never leave a
   // half-installed brand behind.
   const logoInputRef = useRef<HTMLInputElement>(null);
   const [logoBusy, setLogoBusy] = useState(false);
@@ -441,21 +439,35 @@ export default function SettingsPage({
     }
   }, [initialSection]);
 
-  const handleSave = () => {
+  const handleSave = async () => {
+    if (saving || !settingsDirty) return;
+    const name = formData.name.trim();
+    if (activeTab === 'profile' && !name) {
+      toast.error('Enter your full name before saving.');
+      return;
+    }
     setSaving(true);
-    setTimeout(() => {
-      writeSettings(formData);
-      writeCustomTests(customTests);
-      setSavedSnapshot(readSettings());
-      templateHistory.reset(pickTemplateSettings(formData));
+    try {
+      const wasRenamed = activeTab === 'profile' && name !== user?.displayName;
+      if (wasRenamed) await renameAccount(name);
+      const settings = wasRenamed ? { ...formData, name, labName: readSettings().labName } : formData;
+      if (!writeSettings(settings)) {
+        throw new Error('Could not save all settings. Your edits are still available. Try again.');
+      }
+      const next = readSettings();
+      setFormData(next);
+      setSavedSnapshot(next);
+      templateHistory.reset(pickTemplateSettings(next));
+      toast.success('Settings saved.');
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Could not save settings.');
+    } finally {
       setSaving(false);
-      setSaved(true);
-      setTimeout(() => setSaved(false), 2000);
-    }, 800);
+    }
   };
 
   // ---- Report-template editing: history, dirty state, sample PDF ----------
-  const [savedSnapshot, setSavedSnapshot] = useState<LabSettings>(() => readSettings());
+  const [savedSnapshot, setSavedSnapshot] = useState<LabSettings>(formData);
   const templateSlice = useMemo(() => pickTemplateSettings(formData), [formData]);
   const templateHistory = useEditHistory<TemplateSettings>(templateSlice);
   // Latest formData for event handlers (assigned in an effect, never during
@@ -481,14 +493,10 @@ export default function SettingsPage({
     });
   }, [templateHistory.current]);
 
-  const patchTemplate = useCallback(
-    (patch: Partial<LabSettings>, commit: boolean) => {
-      setFormData(prev => ({ ...prev, ...patch }));
-      if (commit)
-        templateHistory.push(pickTemplateSettings({ ...latestFormRef.current, ...patch }));
-    },
-    [templateHistory],
-  );
+  const patchTemplate = (patch: Partial<LabSettings>, commit: boolean) => {
+    setFormData(prev => ({ ...prev, ...patch }));
+    if (commit) templateHistory.push(pickTemplateSettings({ ...latestFormRef.current, ...patch }));
+  };
 
   /**
    * Edit one slice of the notification preferences. `channels` and `categories`
@@ -596,68 +604,59 @@ export default function SettingsPage({
     }
   };
 
-  // Leaving Report Templates with unsaved edits must not silently discard
-  // them — ask first (simple, predictable; no other tab edits these fields).
+  const settingsDirty = JSON.stringify(formData) !== JSON.stringify(savedSnapshot);
+  const showSaveBar = activeTab !== 'data' && activeTab !== 'tests';
   const [discardTarget, setDiscardTarget] = useState<string | null>(null);
+  const [pendingNavigation, setPendingNavigation] = useState<(() => void) | null>(null);
+
+  useEffect(() => {
+    if (!settingsDirty) return;
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    const guard = (event: Event) => {
+      const proceed = (event as CustomEvent<() => void>).detail;
+      event.preventDefault();
+      setPendingNavigation(() => proceed);
+    };
+    window.addEventListener('beforeunload', warn);
+    window.addEventListener(WORKSPACE_NAVIGATION, guard);
+    return () => {
+      window.removeEventListener('beforeunload', warn);
+      window.removeEventListener(WORKSPACE_NAVIGATION, guard);
+    };
+  }, [settingsDirty]);
+
   const goToTab = (nextTab: string) => {
-    if (activeTab === 'templates' && nextTab !== 'templates' && isDirty) {
+    if (nextTab === activeTab || saving) return;
+    if (settingsDirty) {
       setDiscardTarget(nextTab);
       return;
+    }
+    if (activeTab === 'data') {
+      const next = readSettings();
+      setFormData(next);
+      setSavedSnapshot(next);
+      templateHistory.reset(pickTemplateSettings(next));
     }
     setActiveTab(nextTab);
   };
 
-  // The chip rail scrolls sideways on mobile, so a section arrived at from a deep
-  // link or the bell has to be dragged into view — otherwise the active chip can
-  // sit off-screen with nothing on screen to hint at it.
-  const navChipRefs = useRef<Record<string, HTMLButtonElement | null>>({});
-  const firstNavScroll = useRef(true);
-  useEffect(() => {
-    if (firstNavScroll.current) {
-      firstNavScroll.current = false;
-      return;
-    }
-    navChipRefs.current[activeTab]?.scrollIntoView({
-      behavior: 'smooth',
-      inline: 'nearest',
-      block: 'nearest',
-    });
-  }, [activeTab]);
-
   return (
-    <div className="mx-auto max-w-5xl space-y-6">
-      {/* Website puts the section nav across the top in one column; the app keeps
-          the sidebar it shipped with. Both render the same SETTINGS_TABS. */}
-      {/* Website and the desktop window put the section nav across the top in
-          one column; the phone/tablet APK keeps the sidebar it shipped with.
-          Both render the same SETTINGS_TABS. */}
-      <div className={cn('grid gap-6', isNative ? 'grid-cols-1 md:grid-cols-4' : 'grid-cols-1')}>
-        {/* Section nav. App: a single scrollable chip row below md — stacked
-            vertically these eight rows used to fill most of the screen before any
-            actual setting was reachable — and the sidebar from md up.
-            Website: the same pills in a wrapping row above the content, because a
-            wide desktop window has room for eight labels in two rows and the
-            forms here lose a whole column to a sidebar. */}
-        <div className="col-span-1">
-          <div
-            className={cn(
-              'no-scrollbar flex gap-2',
-              isNative
-                ? 'overflow-x-auto pb-1 md:block md:overflow-visible md:space-y-2 md:pb-0'
-                : 'flex-wrap',
-            )}
-          >
+    <div className="settings-workspace mx-auto max-w-5xl">
+      <div className="grid gap-6 xl:grid-cols-[14rem_minmax(0,1fr)] xl:gap-8">
+        <nav aria-label="Settings sections" className="min-w-0">
+          <div className="xl:hidden">
+            <Select aria-label="Settings section" value={activeTab} onChange={event => goToTab(event.target.value)}>
+              {SETTINGS_TABS.map(tab => <option key={tab.id} value={tab.id}>{tab.label}</option>)}
+            </Select>
+          </div>
+          <div className="hidden flex-col gap-2 xl:flex">
             {SETTINGS_TABS.map(tab => (
               <button
                 key={tab.id}
-                ref={el => {
-                  navChipRefs.current[tab.id] = el;
-                }}
                 onClick={() => goToTab(tab.id)}
                 aria-current={activeTab === tab.id ? 'true' : undefined}
                 className={cn(
-                  'flex shrink-0 items-center gap-2 rounded-full px-3.5 py-2.5 text-sm font-bold whitespace-nowrap transition',
-                  isNative && 'md:w-full md:gap-3 md:rounded-xl md:px-4 md:py-3',
+                  'ui-control flex min-h-11 shrink-0 items-center gap-3 px-3 py-2.5 text-left text-sm font-semibold whitespace-nowrap transition xl:w-full',
                   activeTab === tab.id
                     ? 'bg-primary-container text-on-primary-container shadow-card'
                     : 'border border-outline-variant/30 bg-surface-container-lowest text-on-surface-variant hover:bg-surface-container-low hover:text-primary',
@@ -668,49 +667,47 @@ export default function SettingsPage({
               </button>
             ))}
           </div>
-        </div>
+        </nav>
 
-        {/* Content Area */}
-        <div className={cn(isNative ? 'col-span-1 md:col-span-3' : 'col-span-1')}>
+        <div className="min-w-0">
           <motion.div
             key={activeTab}
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.2 }}
-            className="bg-surface-container-lowest rounded-3xl p-4 sm:p-6 md:p-8 border border-outline-variant/30 shadow-card"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            transition={{ duration: 0.14, ease: 'easeOut' }}
+            className="settings-content min-w-0"
           >
             {activeTab === 'profile' && (
-              <div className="space-y-6">
+              <div className="max-w-[40rem] space-y-4">
                 <div>
-                  <h3 className="text-xl font-bold text-primary mb-1">My Profile</h3>
+                  <h2 className="ui-section-title mb-1">My Profile</h2>
                   <p className="text-sm text-on-surface-variant">
                     Update your personal information and contact details.
                   </p>
                 </div>
 
-                <div className="flex items-center gap-6 pb-6 border-b border-outline-variant/20">
-                  <div className="w-20 h-20 rounded-full bg-surface-container border border-outline-variant/30 overflow-hidden shadow-inner flex items-center justify-center">
+                <div className="flex flex-wrap items-center gap-3 border-b border-outline-variant/20 pb-4">
+                  <div className="h-14 w-14 shrink-0 rounded-full bg-surface-container border border-outline-variant/30 overflow-hidden shadow-inner flex items-center justify-center">
                     <AvatarIcon seed={formData.avatarSeed} pad="p-3" />
                   </div>
                   <div className="relative">
-                    <button
-                      onClick={() => setShowAvatarOptions(!showAvatarOptions)}
-                      className="px-4 py-2 bg-surface-container-low hover:bg-surface-container text-primary font-bold text-sm rounded-xl border border-outline-variant/30 transition"
-                    >
-                      Change Avatar
-                    </button>
+                    <Button variant="outline" aria-expanded={showAvatarOptions} aria-controls="profile-avatar-options"
+                      onClick={() => setShowAvatarOptions(open => !open)}>
+                      Change avatar
+                    </Button>
                     {showAvatarOptions && (
-                      <div className="absolute top-full mt-2 left-0 w-64 bg-surface-container-lowest border border-outline-variant/30 rounded-2xl shadow-float z-50 p-4 grid grid-cols-3 gap-2">
+                      <div id="profile-avatar-options" className="absolute left-0 top-full z-50 mt-2 grid w-48 grid-cols-3 gap-2 rounded-xl border border-outline-variant/30 bg-surface-container-lowest p-2 shadow-float">
                         {avatarOptions.map(seed => (
                           <button
                             key={seed}
                             title={avatarPresetLabel(seed)}
                             aria-label={avatarPresetLabel(seed)}
+                            aria-pressed={formData.avatarSeed === seed}
                             onClick={() => {
                               setFormData({ ...formData, avatarSeed: seed });
                               setShowAvatarOptions(false);
                             }}
-                            className={`w-14 h-14 flex items-center justify-center rounded-full overflow-hidden border-2 transition-transform duration-150 hover:scale-105 active:scale-95 ${formData.avatarSeed === seed ? 'border-primary shadow-card' : 'border-transparent hover:border-outline-variant/60'}`}
+                            className={`h-12 w-12 flex items-center justify-center rounded-full overflow-hidden border-2 transition-transform duration-150 hover:scale-105 active:scale-95 ${formData.avatarSeed === seed ? 'border-primary shadow-card' : 'border-transparent hover:border-outline-variant/60'}`}
                           >
                             <AvatarIcon seed={seed} pad="p-3" />
                           </button>
@@ -720,63 +717,22 @@ export default function SettingsPage({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 fold:grid-cols-2 gap-6">
-                  <div className="space-y-1">
-                    <label
-                      htmlFor="profile-name"
-                      className="text-xs font-black text-primary uppercase ml-1"
-                    >
-                      Full Name
-                    </label>
-                    <input
-                      id="profile-name"
-                      type="text"
-                      value={formData.name}
-                      onChange={e => setFormData({ ...formData, name: e.target.value })}
-                      className="w-full px-4 py-3 bg-surface-container-low border border-outline-variant/30 rounded-xl focus:border-accent"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label
-                      htmlFor="profile-email"
-                      className="text-xs font-black text-primary uppercase ml-1"
-                    >
-                      Email Address
-                    </label>
-                    <input
-                      id="profile-email"
-                      type="email"
-                      value={formData.email}
-                      onChange={e => setFormData({ ...formData, email: e.target.value })}
-                      placeholder="lab@example.com"
-                      className="w-full px-4 py-3 bg-surface-container-low border border-outline-variant/30 rounded-xl focus:border-accent"
-                    />
-                    <p className="text-[11px] text-on-surface-variant ml-1">
-                      Where email alerts and the daily summary are addressed.
-                    </p>
-                  </div>
-                  <div className="space-y-1">
-                    <label
-                      htmlFor="profile-phone"
-                      className="text-xs font-black text-primary uppercase ml-1"
-                    >
-                      Phone Number
-                    </label>
-                    <input
-                      id="profile-phone"
-                      type="tel"
-                      value={formData.phone}
-                      onChange={e => setFormData({ ...formData, phone: e.target.value })}
-                      placeholder="+91 98765 43210"
-                      className="w-full px-4 py-3 bg-surface-container-low border border-outline-variant/30 rounded-xl focus:border-accent"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-xs font-black text-primary uppercase ml-1">Role</label>
-                    <div className="w-full px-4 py-3 bg-surface-container border border-outline-variant/30 rounded-xl text-on-surface-variant capitalize">
-                      {role || 'Staff'}
-                    </div>
-                  </div>
+                <div className="grid gap-x-4 gap-y-3 sm:grid-cols-2">
+                  <Field label="Full name">
+                    <TextInput autoComplete="name" value={formData.name}
+                      onChange={event => setFormData({ ...formData, name: event.target.value })} />
+                  </Field>
+                  <Field label="Email address" hint="For email alerts and daily summaries.">
+                    <TextInput type="email" autoComplete="email" value={formData.email} placeholder="lab@example.com"
+                      onChange={event => setFormData({ ...formData, email: event.target.value })} />
+                  </Field>
+                  <Field label="Phone number">
+                    <TextInput type="tel" autoComplete="tel" value={formData.phone} placeholder="+91 98765 43210"
+                      onChange={event => setFormData({ ...formData, phone: event.target.value })} />
+                  </Field>
+                  <Field label="Role">
+                    <TextInput readOnly value={role ? role[0].toUpperCase() + role.slice(1) : 'Staff'} />
+                  </Field>
                 </div>
               </div>
             )}
@@ -784,7 +740,7 @@ export default function SettingsPage({
             {activeTab === 'theme' && (
               <div className="space-y-6">
                 <div>
-                  <h3 className="text-xl font-bold text-primary mb-1">Theme Settings</h3>
+                  <h2 className="ui-section-title mb-1">Theme Settings</h2>
                   <p className="text-sm text-on-surface-variant">
                     Personalize the workspace — appearance and accent palette update instantly.
                   </p>
@@ -796,7 +752,7 @@ export default function SettingsPage({
                     <div>
                       <p className="text-sm font-bold text-on-surface">Appearance</p>
                       <p className="text-xs text-on-surface-variant mt-0.5">
-                        Choose light or dark mode. Saved on this device.
+                        Choose light or dark mode. Preview updates as you edit.
                       </p>
                     </div>
                     <div className="w-full sm:w-56 sm:shrink-0">
@@ -961,7 +917,7 @@ export default function SettingsPage({
             {activeTab === 'organization' && (
               <div className="space-y-6">
                 <div>
-                  <h3 className="text-xl font-bold text-primary mb-1">Lab Organization</h3>
+                  <h2 className="ui-section-title mb-1">Lab Organization</h2>
                   <p className="text-sm text-on-surface-variant">
                     Manage your laboratory details and facility information.
                   </p>
@@ -1211,7 +1167,7 @@ export default function SettingsPage({
             {activeTab === 'notifications' && (
               <div className="space-y-8">
                 <div>
-                  <h3 className="text-xl font-bold text-primary mb-1">Notifications</h3>
+                  <h2 className="ui-section-title mb-1">Notifications</h2>
                   <p className="text-sm text-on-surface-variant">
                     Alerts are computed from your own records — nothing is scheduled or pushed by a
                     server. Choose what the lab should be told about, how long it may take, and
@@ -1311,13 +1267,13 @@ export default function SettingsPage({
 
             {activeTab === 'templates' && (
               <div className="@container space-y-4">
-                {/* Action bar — the only place save/undo/redo/reset live */}
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-3">
+                <h2 className="ui-section-title">Report Templates</h2>
+                <div className="template-toolbar">
+                  <div className="template-mode">
                     <SegmentedControl
                       id="report-template-tab"
                       aria-label="Report template type"
-                      className="w-40 shrink-0 fold:w-60"
+                      className="w-full"
                       size="sm"
                       value={activeTemplateTab}
                       onChange={v => setActiveTemplateTab(v)}
@@ -1326,19 +1282,8 @@ export default function SettingsPage({
                         { value: 'share', label: 'Share' },
                       ]}
                     />
-                    <span
-                      className={`whitespace-nowrap text-xs font-semibold ${isDirty ? 'text-warning' : 'text-on-surface-variant'}`}
-                      aria-live="polite"
-                    >
-                      {isDirty ? '● Unsaved changes' : 'All changes saved'}
-                    </span>
                   </div>
-                  {/* `flex-wrap` + `min-w-0`: a flex item's default `min-width:
-                      auto` is its min-content width, and these five controls are
-                      ~420px of it — more than any phone's content column. The row
-                      refused to shrink, so it pushed the whole page sideways and
-                      the Save button came off the right edge of the screen. */}
-                  <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
+                  <div className="template-edit-actions">
                     <IconButton
                       label="Undo"
                       size="sm"
@@ -1357,36 +1302,13 @@ export default function SettingsPage({
                     >
                       <Redo2 className="h-4 w-4" />
                     </IconButton>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={handlePreviewPdf}
-                      loading={openingSample}
-                    >
-                      <FileDown className="h-4 w-4" /> Preview PDF
-                    </Button>
-                    <button
-                      type="button"
+                    <IconButton
+                      label="Reset layout"
+                      variant="neutral"
                       onClick={resetToRecommended}
-                      className="inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[13px] font-semibold text-on-surface-variant transition-colors hover:bg-surface-container-high hover:text-on-surface"
                     >
-                      <RotateCcw className="h-3.5 w-3.5" /> Reset
-                    </button>
-                    <Button
-                      size="sm"
-                      variant="brand"
-                      onClick={handleSave}
-                      loading={saving}
-                      disabled={saved}
-                    >
-                      {saved ? (
-                        <>
-                          <Check className="h-4 w-4" /> Saved
-                        </>
-                      ) : (
-                        'Save'
-                      )}
-                    </Button>
+                      <RotateCcw className="h-4 w-4" />
+                    </IconButton>
                   </div>
                 </div>
 
@@ -1415,8 +1337,8 @@ export default function SettingsPage({
                     <ReportPreview
                       settings={formData}
                       mode={activeTemplateTab}
-                      onModeChange={m => setActiveTemplateTab(m)}
                       onPreviewPdf={handlePreviewPdf}
+                      previewBusy={openingSample}
                       onMarginChange={(patch, commit) => patchTemplate(patch, commit)}
                     />
                   </div>
@@ -1454,23 +1376,12 @@ export default function SettingsPage({
                   description="Changes appear live on the report behind this panel."
                   width="md"
                   footer={
-                    <div className="flex items-center gap-3">
-                      <Button variant="ghost" size="md" onClick={resetToRecommended}>
-                        <RotateCcw className="h-4 w-4" /> Reset
+                    <FormActions>
+                      <Button variant="outline" onClick={resetToRecommended}>
+                        <RotateCcw className="h-4 w-4" /> Reset layout
                       </Button>
-                      <Button
-                        className="flex-1"
-                        size="lg"
-                        variant="brand"
-                        onClick={() => {
-                          handleSave();
-                          setSettingsSheetOpen(false);
-                        }}
-                        loading={saving}
-                      >
-                        {saved ? 'Saved' : isDirty ? 'Save changes' : 'Done'}
-                      </Button>
-                    </div>
+                      <Button onClick={() => setSettingsSheetOpen(false)}>Done</Button>
+                    </FormActions>
                   }
                 >
                   <ReportSettingsPanel
@@ -1494,7 +1405,7 @@ export default function SettingsPage({
             {activeTab === 'security' && (
               <div className="space-y-6">
                 <div>
-                  <h3 className="text-xl font-bold text-primary mb-1">Security</h3>
+                  <h2 className="ui-section-title mb-1">Security</h2>
                   <p className="text-sm text-on-surface-variant">
                     Manage your passcode, auto-lock and account protection.
                   </p>
@@ -1682,7 +1593,7 @@ export default function SettingsPage({
                     <button
                       type="button"
                       onClick={() => setEraseOpen(true)}
-                      className="inline-flex items-center gap-2 px-4 py-2 bg-error hover:brightness-110 text-on-error text-sm font-bold rounded-xl transition"
+                      className="ui-control inline-flex min-h-10 items-center gap-2 px-4 bg-error hover:brightness-110 text-on-error text-sm font-semibold transition"
                     >
                       <Trash2 className="w-4 h-4" /> Erase all data &amp; delete account
                     </button>
@@ -1692,48 +1603,27 @@ export default function SettingsPage({
             )}
 
             {activeTab === 'data' && <DataBackupPanel />}
-
-            {/* Save Button Footer — hidden on Report Templates, whose action
-                bar owns saving (avoids two Save buttons on one screen), and on
-                Data & Diagnostics, which has nothing to save. */}
-            {activeTab !== 'templates' && activeTab !== 'data' && (
-              <div className="mt-8 pt-6 border-t border-outline-variant/20 flex justify-end">
-                <button
-                  onClick={handleSave}
-                  disabled={saving || saved}
-                  className={`flex items-center gap-2 px-6 py-3 rounded-xl font-bold transition ${
-                    saved
-                      ? 'bg-success-container text-on-success-container'
-                      : 'bg-primary-container hover:opacity-90 text-on-primary-container shadow-card'
-                  }`}
-                >
-                  {saving ? (
-                    <div className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                  ) : saved ? (
-                    <>
-                      <Check className="w-5 h-5" /> Saved Successfully
-                    </>
-                  ) : (
-                    <>
-                      <Save className="w-5 h-5" /> Save Changes
-                    </>
-                  )}
-                </button>
-              </div>
-            )}
           </motion.div>
         </div>
       </div>
 
+      {showSaveBar && (
+        <SaveBar dirty={settingsDirty} saving={saving} onSave={() => void handleSave()} />
+      )}
+
       <ConfirmSheet
-        open={discardTarget !== null}
-        onClose={() => setDiscardTarget(null)}
+        open={discardTarget !== null || pendingNavigation !== null}
+        onClose={() => { setDiscardTarget(null); setPendingNavigation(null); }}
         onConfirm={() => {
+          setFormData(savedSnapshot);
+          templateHistory.reset(pickTemplateSettings(savedSnapshot));
           if (discardTarget) setActiveTab(discardTarget);
           setDiscardTarget(null);
+          setPendingNavigation(null);
+          pendingNavigation?.();
         }}
-        title="Unsaved template changes"
-        message="You have unsaved changes in Report Templates. Leaving this tab discards them — the live preview resets to your saved settings."
+        title="Discard unsaved changes?"
+        message="Your edits in this section will be discarded. Choose Cancel to keep editing and save them."
         confirmLabel="Discard changes"
       />
 

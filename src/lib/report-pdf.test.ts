@@ -9,6 +9,8 @@ import {
 } from './report-layout';
 import { unprintableIn } from './pdf-text';
 import { DEFAULT_SETTINGS } from './settings';
+
+const STANDARD_PRINT_SETTINGS = { ...DEFAULT_SETTINGS, reportTemplate: 'modern' };
 import { buildReportLegalLines } from './report-compliance';
 import { contrastAgainstWhite } from './print-contrast';
 import type { LabSettings } from './settings';
@@ -190,7 +192,7 @@ describe('CBC fits on one sheet', () => {
     const result = await buildReportDocument({
       report: report(),
       patient: urinePatient,
-      settings: DEFAULT_SETTINGS,
+      settings: STANDARD_PRINT_SETTINGS,
       legal: legal(),
     });
     expect(result.printedRows).toBe(25);
@@ -203,7 +205,7 @@ describe('CBC fits on one sheet', () => {
     const result = await buildReportDocument({
       report: report(),
       patient: urinePatient,
-      settings: DEFAULT_SETTINGS,
+      settings: STANDARD_PRINT_SETTINGS,
       legal: legal(),
     });
     expect(result.pageCount).toBe(1);
@@ -242,7 +244,7 @@ describe('CBC fits on one sheet', () => {
     const result = await buildReportDocument({
       report: mixed,
       patient: urinePatient,
-      settings: DEFAULT_SETTINGS,
+      settings: STANDARD_PRINT_SETTINGS,
       legal: legal(),
     });
     // The old generator called addPage() per category block, so this was two
@@ -259,7 +261,7 @@ describe('document integrity', () => {
     await buildReportDocument({
       report: report({ status: 'draft' }),
       patient: urinePatient,
-      settings: DEFAULT_SETTINGS,
+      settings: STANDARD_PRINT_SETTINGS,
       legal: legal(),
     });
     const text = allText();
@@ -272,7 +274,7 @@ describe('document integrity', () => {
     await buildReportDocument({
       report: report(),
       patient: urinePatient,
-      settings: DEFAULT_SETTINGS,
+      settings: STANDARD_PRINT_SETTINGS,
       legal: legal(),
     });
     const text = allText();
@@ -290,7 +292,7 @@ describe('document integrity', () => {
         updatedAt: '2026-10-17T11:00:00.000Z',
       }),
       patient: urinePatient,
-      settings: DEFAULT_SETTINGS,
+      settings: STANDARD_PRINT_SETTINGS,
       legal: legal(),
     });
     const text = allText();
@@ -308,7 +310,7 @@ describe('document integrity', () => {
     await buildReportDocument({
       report: report({ needsReview: true, status: 'draft' }),
       patient: urinePatient,
-      settings: DEFAULT_SETTINGS,
+      settings: STANDARD_PRINT_SETTINGS,
       legal: legal(),
     });
     expect(allText()).toContain('UNVERIFIED RECORD');
@@ -321,7 +323,7 @@ describe('clinical content', () => {
     await buildReportDocument({
       report: report({ resultData: { ...cbcResults, MCV: '' } }),
       patient: urinePatient,
-      settings: DEFAULT_SETTINGS,
+      settings: STANDARD_PRINT_SETTINGS,
       legal: legal(),
     });
     expect(allText()).toContain('\u2014');
@@ -332,7 +334,7 @@ describe('clinical content', () => {
     const built = await buildReportDocument({
       report: report(),
       patient: urinePatient,
-      settings: DEFAULT_SETTINGS,
+      settings: STANDARD_PRINT_SETTINGS,
       legal: legal(),
     });
     // Regression guard. A band row once pushed as a spread cell object made
@@ -358,7 +360,7 @@ describe('clinical content', () => {
     await buildReportDocument({
       report: report(),
       patient: child,
-      settings: DEFAULT_SETTINGS,
+      settings: STANDARD_PRINT_SETTINGS,
       legal: legal(),
     });
     const text = allText();
@@ -377,7 +379,7 @@ describe('clinical content', () => {
         resultData: { 'T.S.H.': '2.1', 'Total T3': '1.4' },
       }),
       patient: urinePatient,
-      settings: DEFAULT_SETTINGS,
+      settings: STANDARD_PRINT_SETTINGS,
       legal: legal(),
     });
     // The old generator appended "\nMethod: CLIA" inside every row, doubling its
@@ -390,7 +392,7 @@ describe('clinical content', () => {
     await buildReportDocument({
       report: report({ patientName: 'राहुल शर्मा' }),
       patient: { ...urinePatient, name: 'राहुल शर्मा ₹500' },
-      settings: DEFAULT_SETTINGS,
+      settings: STANDARD_PRINT_SETTINGS,
       legal: legal(),
     });
     const offenders = drawnSink.text.filter(text => unprintableIn(text) !== '');
@@ -459,6 +461,7 @@ describe('layout model', () => {
       report: report(),
       patient: urinePatient,
       settings: withSettings({
+        reportTemplate: 'modern',
         labName: 'संजीवनी Diagnostics',
         address: '₹1 crore building, Near √2 Park',
       }),
@@ -538,7 +541,7 @@ describe('out-of-range markers', () => {
     await buildReportDocument({
       report: flaggedReport(),
       patient: urinePatient,
-      settings: DEFAULT_SETTINGS,
+      settings: STANDARD_PRINT_SETTINGS,
       legal: legal(),
     });
     expect(drawnSink.marks).toHaveLength(2);
@@ -582,7 +585,7 @@ describe('pad template prints results only', () => {
     expect(rulesBetween(1, band.top, band.bottom)).toEqual([]);
   });
 
-  it('prints no running header and no footer text on any sheet', async () => {
+  it('prints continuation identity without adding a footer over the pad artwork', async () => {
     resetDrawn();
     const built = await buildReportDocument({
       report: twoPanelReport(),
@@ -595,7 +598,7 @@ describe('pad template prints results only', () => {
     expect(built.pageCount).toBeGreaterThanOrEqual(2);
     const text = allText();
     expect(text).not.toMatch(/Page \d+ of \d+/);
-    expect(text).not.toContain('continued');
+    expect(text).toContain('continued');
     expect(text).not.toMatch(/^ID /m);
     expect(text).not.toMatch(/^Report [0-9A-F]/m);
     // ...while the findings themselves still reach the page.
@@ -703,13 +706,28 @@ describe('pad template prints results only', () => {
   });
 });
 
+describe('Plain pad release safety', () => {
+  it('prints Draft and identifies continuation pages without requiring a masthead', async () => {
+    resetDrawn();
+    const built = await buildReportDocument({
+      report: { ...twoPanelReport(), status: 'draft' },
+      patient: urinePatient,
+      settings: withSettings({ ...PAD_LAYOUT_PRESET, reportTemplate: 'blank', reportFitToOnePage: false }),
+      legal: legal(),
+    });
+    expect(built.pageCount).toBeGreaterThan(1);
+    expect(allText()).toContain('DRAFT');
+    expect(allText()).toContain('DRAFT · continued');
+  });
+});
+
 describe('plain paper keeps its chrome', () => {
   it('keeps the running strip, the page counter and the row rules', async () => {
     resetDrawn();
     const built = await buildReportDocument({
       report: twoPanelReport(),
       patient: urinePatient,
-      settings: withSettings({ ...PAD_LAYOUT_PRESET, reportFitToOnePage: false }),
+      settings: withSettings({ ...PAD_LAYOUT_PRESET, reportTemplate: 'modern', reportFitToOnePage: false }),
       legal: legal(),
     });
     expect(built.pageCount).toBeGreaterThanOrEqual(2);
@@ -729,7 +747,7 @@ describe('result cell', () => {
     await buildReportDocument({
       report: flaggedReport(),
       patient: urinePatient,
-      settings: DEFAULT_SETTINGS,
+      settings: STANDARD_PRINT_SETTINGS,
       legal: legal(),
     });
     // '14.2' is above its interval, '18' below it. The marker's x used to be
@@ -769,7 +787,7 @@ describe('page units', () => {
     const built = await buildReportDocument({
       report: twoPanelReport(),
       patient: urinePatient,
-      settings: DEFAULT_SETTINGS,
+      settings: STANDARD_PRINT_SETTINGS,
       legal: legal(),
     });
     expect(built.pageCount).toBe(2);
@@ -786,7 +804,7 @@ describe('page units', () => {
     const built = await buildReportDocument({
       report: twoPanelReport(),
       patient: urinePatient,
-      settings: DEFAULT_SETTINGS,
+      settings: STANDARD_PRINT_SETTINGS,
       legal: legal(),
     });
     // Two units: the CBC claims sheet 1, the small run claims sheet 2. The ladder
@@ -808,7 +826,7 @@ describe('page units', () => {
     const built = await buildReportDocument({
       report: small,
       patient: urinePatient,
-      settings: DEFAULT_SETTINGS,
+      settings: STANDARD_PRINT_SETTINGS,
       legal: legal(),
     });
     // Two sections, three rows, no package: serology and biochemistry share a
@@ -840,7 +858,7 @@ describe('page units', () => {
     const built = await buildReportDocument({
       report: straddled,
       patient: urinePatient,
-      settings: DEFAULT_SETTINGS,
+      settings: STANDARD_PRINT_SETTINGS,
       legal: legal(),
     });
     expect(built.sections).toBe(3);

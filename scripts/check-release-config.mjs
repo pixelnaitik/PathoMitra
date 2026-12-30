@@ -214,8 +214,8 @@ if (problems.length > 0) {
 //   PRIVACY_URL_CHECK=loose  — require HTTP 200 only, skip the body match
 // ---------------------------------------------------------------------------
 const PROBE_MODE = (process.env.PRIVACY_URL_CHECK ?? 'strict').toLowerCase();
-const policyUrl = process.env.VITE_PRIVACY_URL.trim();
-const contact = process.env.VITE_SUPPORT_EMAIL.trim();
+const policyUrl = (process.env.VITE_PRIVACY_URL ?? '').trim();
+const contact = (process.env.VITE_SUPPORT_EMAIL ?? '').trim();
 
 if (ALLOW_PLACEHOLDER) {
   // The URL is a reserved TLD by definition here, so probing it would only prove

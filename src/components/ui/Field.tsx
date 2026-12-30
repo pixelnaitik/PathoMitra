@@ -18,7 +18,7 @@ import { cn } from '../../lib/utils';
 import { useShakeOnNewError } from '../../hooks/useShakeOnNewError';
 
 export const CONTROL_BASE =
-  'h-11 w-full rounded-xl border border-outline-variant bg-surface-container-low px-3.5 text-sm text-on-surface ' +
+  'ui-field h-10 w-full border border-outline-variant bg-surface-container-low px-3.5 text-sm text-on-surface ' +
   'placeholder:text-on-surface-variant transition-[border-color,background-color,color,box-shadow] ' +
   'hover:border-outline focus:border-accent focus:outline-none ' +
   'disabled:cursor-not-allowed disabled:opacity-60 aria-[invalid=true]:border-error';
@@ -41,14 +41,23 @@ export function Field({
   className?: string;
 }) {
   const autoId = useId();
-  const inputId = htmlFor ?? autoId;
+  const fieldProps = isValidElement(children)
+    ? (children.props as { id?: string; 'aria-describedby'?: string; 'aria-invalid'?: boolean })
+    : undefined;
+  const inputId = htmlFor ?? fieldProps?.id ?? autoId;
+  const detailId = error || hint ? autoId + '-detail' : undefined;
+  const describedBy =
+    [fieldProps?.['aria-describedby'], detailId].filter(Boolean).join(' ') || undefined;
   const shaking = useShakeOnNewError(error);
 
   // Attach the generated id to the wrapped control so <label> points at it.
-  const control =
-    isValidElement(children) && !(children.props as { id?: string }).id
-      ? cloneElement(children as ReactElement<{ id: string }>, { id: inputId })
-      : children;
+  const control = isValidElement(children)
+    ? cloneElement(children as ReactElement<Record<string, unknown>>, {
+        id: fieldProps?.id ?? inputId,
+        'aria-describedby': describedBy,
+        'aria-invalid': error ? true : fieldProps?.['aria-invalid'],
+      })
+    : children;
 
   return (
     <div className={cn('group space-y-1.5', className)}>
@@ -67,11 +76,13 @@ export function Field({
       )}
       {control && <div className={cn(shaking && 'animate-shake-x')}>{control}</div>}
       {error ? (
-        <p role="alert" className="animate-rise-in text-xs font-medium text-error">
+        <p id={detailId} role="alert" className="animate-rise-in text-xs font-medium text-error">
           {error}
         </p>
       ) : hint ? (
-        <p className="text-xs text-on-surface-variant">{hint}</p>
+        <p id={detailId} className="text-xs text-on-surface-variant">
+          {hint}
+        </p>
       ) : null}
     </div>
   );

@@ -27,3 +27,6 @@ privacy-site/
 
 # Local testing and capture artifacts
 screenshots/
+
+# Dependency migration backups and validation logs
+.dependency-upgrade-backup/

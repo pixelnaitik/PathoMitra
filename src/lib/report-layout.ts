@@ -65,7 +65,7 @@ export function getPrintableArea(m: Margins): PrintableArea {
  * away in Settings, and stored pad settings are never rewritten.
  */
 export const RECOMMENDED_LAYOUT_DEFAULTS = {
-  reportTemplate: 'modern',
+  reportTemplate: 'blank',
   shareTemplate: 'blank',
   reportMarginTop: 14,
   reportMarginBottom: 12,

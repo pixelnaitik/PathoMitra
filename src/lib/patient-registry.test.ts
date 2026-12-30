@@ -42,9 +42,9 @@ beforeEach(() => {
 describe('validatePatientForm', () => {
   const base = { name: 'Asha Rao', age: '34', phone: '', address: '' };
 
-  it('requires a name and an age', () => {
+  it('requires a name and accepts unknown age', () => {
     expect(validatePatientForm({ ...base, name: '   ' })).toMatch(/Full Name is required/);
-    expect(validatePatientForm({ ...base, age: '' })).toMatch(/Age is required/);
+    expect(validatePatientForm({ ...base, age: '' })).toBeNull();
   });
 
   it('refuses a non-integer or out-of-range age instead of clamping it silently', () => {

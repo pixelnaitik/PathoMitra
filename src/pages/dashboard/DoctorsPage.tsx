@@ -414,9 +414,9 @@ export default function DoctorsPage() {
   };
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col md:flex-row justify-between gap-4">
-        <div className="flex flex-col sm:flex-row flex-1 max-w-lg items-stretch gap-2">
+    <div className="ui-work-page">
+      <div className="ui-list-toolbar" role="group" aria-label="Doctors filters and actions">
+        <div className="ui-list-filters">
           <SearchField
             className="flex-1"
             placeholder="Search doctors..."
@@ -440,13 +440,12 @@ export default function DoctorsPage() {
         {role !== 'guest' && (
           <Button
             variant="brand"
-            size="lg"
-            shine
+            size="md"
             onClick={() => setIsModalOpen(true)}
             className="self-start sm:self-auto shrink-0"
           >
             <Plus className="w-5 h-5" />
-            Add Doctor
+            Add doctor
           </Button>
         )}
       </div>
@@ -457,7 +456,7 @@ export default function DoctorsPage() {
         // adjust your search and date filters." — because the operator reads
         // that as either "the register is empty" or "my filters are too
         // tight" without any way to tell which. The action and the wording
-        // now split by state, and the guest role never sees an "Add Doctor"
+        // now split by state, and the guest role never sees an "Add doctor"
         // CTA it cannot trigger.
         <Card pad="none">
           {doctors.length === 0 && !searchTerm.trim() && !fromDate && !toDate ? (
@@ -503,7 +502,7 @@ export default function DoctorsPage() {
         <>
           <Card pad="none" className="hidden md:block overflow-hidden">
             <div className="overflow-x-auto">
-              <table className="w-full text-left">
+              <table className="ui-table text-left">
                 <thead>
                   <tr className="bg-surface-container-low/60 border-b border-outline-variant/40">
                     <th className="px-6 py-3.5 text-[11px] font-semibold uppercase tracking-[0.06em] text-on-surface-variant">
@@ -735,7 +734,7 @@ export default function DoctorsPage() {
               Cancel
             </Button>
             <Button type="submit" form="doctor-form" variant="brand" size="lg" fullWidth>
-              {editingDoctor ? 'Save Changes' : 'Add Doctor'}
+              {editingDoctor ? 'Save Changes' : 'Add doctor'}
             </Button>
           </div>
         }
@@ -793,12 +792,7 @@ export default function DoctorsPage() {
         width="sm"
         footer={
           <div className="flex gap-3">
-            <Button
-              variant="outline"
-              size="lg"
-              fullWidth
-              onClick={() => setCommissionDoctor(null)}
-            >
+            <Button variant="outline" size="lg" fullWidth onClick={() => setCommissionDoctor(null)}>
               Cancel
             </Button>
             <Button
@@ -994,7 +988,7 @@ export default function DoctorsPage() {
               )}
 
               <div className="overflow-x-auto rounded-2xl border border-outline-variant/30">
-                <table className="w-full text-left text-xs">
+                <table className="ui-table text-left text-xs">
                   <thead className="bg-surface-container-low/60">
                     <tr>
                       <th className="px-3 py-2 font-semibold">Bill</th>

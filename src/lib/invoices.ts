@@ -21,6 +21,7 @@
  * `toInvoiceDoc` (lib/models.ts), so an alert title, a printed grand total, and a
  * day-book sum are three views of one arithmetic.
  */
+import { initDataStore } from '../data';
 import {
   collection,
   db,
@@ -30,7 +31,6 @@ import {
   getDocs,
   query,
   setDoc,
-  updateDoc,
   where,
 } from '../data/fs';
 import {
@@ -203,8 +203,13 @@ export async function raiseInvoice(input: RaiseInvoiceInput): Promise<InvoiceRec
     createdAt: at,
   });
 
-  await setDoc(doc(db, 'invoices', invoiceNo), value);
-  return readInvoice(invoiceNo, value);
+  const invoice = readInvoice(invoiceNo, value);
+  const entries = invoice.paidAmount > 0 && input.paymentMode ? [{
+    kind: 'receipt', amount: invoice.paidAmount, mode: input.paymentMode, at, actor: input.issuedBy || '',
+  }] : [];
+  const stored = { ...value, paymentEntries: entries, legacyPaidAmount: entries.length ? 0 : invoice.paidAmount };
+  await setDoc(doc(db, 'invoices', invoiceNo), stored);
+  return readInvoice(invoiceNo, stored);
 }
 
 /**
@@ -258,40 +263,67 @@ export async function getInvoice(id: string): Promise<InvoiceRecord | null> {
   return snap.exists() ? readInvoice(snap.id, snap.data()) : null;
 }
 
-/**
- * Record money coming in.
- *
- * `amount === 0` on an outstanding bill is a full waiver and is recorded as
- * settled rather than left pending, because the alternative is a lab that closes
- * its day book every evening and cannot. The bill's own total is never rewritten
- * — the waiver is the payment, and the paper keeps saying what was charged.
- */
+/** Record a receipt or refund as a separate, dated cash movement. */
 export async function recordPayment(
   invoiceId: string,
-  options: { amount: number; mode: PaymentMode; at?: string },
+  options: { amount: number; mode: PaymentMode; at?: string; actor?: string; refundReason?: string },
 ): Promise<InvoiceRecord> {
-  const existing = await getInvoice(invoiceId);
-  if (!existing) throw new Error('That bill could not be found — no payment was recorded.');
-  if (existing.status === 'void') {
-    throw new Error('A voided bill cannot take a payment. Raise a new bill instead.');
-  }
-
-  const requested = roundMoney(Math.max(0, options.amount));
-  // Partial payment of an already-partial bill accumulates; overpayment clamps to
-  // the bill, because "the patient gave ₹1,300 for a ₹1,200 bill" is a cash-drawer
-  // question, not a billing record to distort.
-  const applied = roundMoney(Math.min(requested, existing.amount));
-  const patch = toInvoicePaymentDoc(
-    existing,
-    roundMoney((existing.paidAmount ?? 0) + applied),
-    options.at || new Date().toISOString(),
-    options.mode,
-  );
-
-  await updateDoc(doc(db, 'invoices', invoiceId), patch);
-  const updated = await getInvoice(invoiceId);
-  if (!updated) throw new Error('The payment was written but the bill could not be re-read.');
+  const repo = await initDataStore();
+  let updated: InvoiceRecord | undefined;
+  await repo.transaction(async tx => {
+    const row = await tx.get('invoices', invoiceId);
+    if (!row) throw new Error('That bill could not be found.');
+    const existing = readInvoice(row.id, row.data());
+    if (existing.status === 'void') throw new Error('A voided bill cannot take a payment.');
+    const refund = options.refundReason !== undefined;
+    const reason = options.refundReason?.trim();
+    if (refund && !reason) throw new Error('Enter a refund reason.');
+    const at = options.at || new Date().toISOString();
+    const requested = roundMoney(options.amount);
+    if (!Number.isFinite(requested) || requested <= 0) throw new Error('Enter an amount greater than zero.');
+    const limit = refund ? existing.paidAmount : balanceOf(existing);
+    if (refund && requested > limit) throw new Error('The refund exceeds the amount collected.');
+    const amount = roundMoney(Math.min(requested, limit));
+    if (amount <= 0) throw new Error('This bill has no available balance for that action.');
+    const remaining = roundMoney(existing.paidAmount + (refund ? -amount : amount));
+    const patch = {
+      ...toInvoicePaymentDoc(existing, remaining, at, options.mode),
+      legacyPaidAmount: existing.legacyPaidAmount ?? (existing.paymentEntries ? 0 : existing.paidAmount),
+      paymentEntries: [...(existing.paymentEntries ?? []), {
+        kind: refund ? 'refund' : 'receipt',
+        amount, mode: options.mode, at, actor: options.actor ?? '', ...(reason ? { reason } : {}),
+      }],
+    };
+    await tx.update('invoices', invoiceId, patch);
+    updated = readInvoice(invoiceId, { ...row.data(), ...patch });
+  });
+  if (!updated) throw new Error('Payment could not be read after saving.');
   return updated;
+}
+
+export async function loadDailyClose(day: string) {
+  const snapshot = await getDocs(collection(db, 'invoices'));
+  const invoices = readInvoices(snapshot.docs);
+  const movements = new Map<PaymentMode, { received: number; refunded: number }>();
+  let legacy = 0;
+  for (const invoice of invoices) {
+    legacy += invoice.legacyPaidAmount ?? (invoice.paymentEntries ? 0 : invoice.paidAmount);
+    for (const entry of invoice.paymentEntries ?? []) {
+      const date = new Date(entry.at);
+      if (!Number.isFinite(date.getTime()) || new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 10) !== day) continue;
+      const totals = movements.get(entry.mode) ?? { received: 0, refunded: 0 };
+      if (entry.kind === 'refund') totals.refunded = roundMoney(totals.refunded + entry.amount);
+      else totals.received = roundMoney(totals.received + entry.amount);
+      movements.set(entry.mode, totals);
+    }
+  }
+  const openingBalances = readPatients((await getDocs(collection(db, 'patients'))).docs)
+    .reduce((sum, patient) => sum + (patient.dueAmount ?? 0), 0);
+  return {
+    movements, legacy: roundMoney(legacy),
+    outstanding: roundMoney(invoices.reduce((sum, invoice) => sum + balanceOf(invoice), 0)),
+    openingBalances: roundMoney(openingBalances),
+  };
 }
 
 /**
@@ -309,24 +341,27 @@ export async function voidInvoice(
 ): Promise<InvoiceRecord> {
   const trimmed = reason.trim();
   if (!trimmed) throw new Error('A voided bill needs a reason — otherwise it looks like a gap.');
-  // Read before writing: `updateDoc` on this store is an *upsert*, where real
-  // Firestore refuses to update a document that does not exist. Without the
-  // probe, a bad or already-deleted id would mint a `void` row carrying no
-  // patient, no lines and no amount — and the re-read below could not catch it,
-  // because the row would now exist. The phantom would then ride into every
-  // later backup and out of the `bills` count only by luck.
-  const before = await getInvoice(invoiceId);
-  if (!before) {
-    throw new Error('That bill could not be found — nothing was voided.');
-  }
-  await updateDoc(doc(db, 'invoices', invoiceId), {
-    status: 'void',
-    voidReason: trimmed.slice(0, 500),
-    updatedBy: actor.slice(0, 128),
-    updatedAt: new Date().toISOString(),
+  const repo = await initDataStore();
+  let updated: InvoiceRecord | undefined;
+  await repo.transaction(async tx => {
+    const row = await tx.get('invoices', invoiceId);
+    if (!row) throw new Error('That bill could not be found.');
+    const before = readInvoice(row.id, row.data());
+    if (before.status === 'void') {
+      updated = before;
+      return;
+    }
+    if (before.paidAmount > 0) throw new Error('Record the refund before cancelling a paid bill.');
+    const patch = {
+      status: 'void',
+      voidReason: trimmed.slice(0, 500),
+      updatedBy: actor.slice(0, 128),
+      updatedAt: new Date().toISOString(),
+    };
+    await tx.update('invoices', invoiceId, patch);
+    updated = readInvoice(invoiceId, { ...row.data(), ...patch });
   });
-  const updated = await getInvoice(invoiceId);
-  if (!updated) throw new Error('The bill could not be re-read after voiding.');
+  if (!updated) throw new Error('The bill could not be read after cancellation.');
   return updated;
 }
 

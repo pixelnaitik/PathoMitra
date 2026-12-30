@@ -28,6 +28,11 @@ export interface StoredReport extends ReportContent {
   id: string;
   status: ReportStatus;
   version?: number;
+  draftRevision?: number;
+  issuedAt?: string;
+  issuedBy?: string;
+  issuedSnapshot?: unknown;
+  withdrawnAt?: string;
 }
 
 /** Expands an ordered panel to its member tests (supplied to keep this pure). */
@@ -79,18 +84,24 @@ export function findMissingResults(content: ReportContent, expandNames: ExpandNa
  * ordered), not metadata: saving an issued report with nothing different must not
  * mint a new version or fire an amendment alert.
  */
+function sameValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const first = a as Record<string, unknown>;
+  const second = b as Record<string, unknown>;
+  const keys = Object.keys(first);
+  return keys.length === Object.keys(second).length &&
+    keys.every(key => Object.hasOwn(second, key) && sameValue(first[key], second[key]));
+}
+
 export function isReportContentChanged(existing: StoredReport, next: ReportContent): boolean {
-  const existingLeaves = Object.keys(existing.resultData);
-  const nextLeaves = Object.keys(next.resultData);
-  if (existingLeaves.length !== nextLeaves.length) return true;
-  for (const key of nextLeaves) {
-    if (!hasValue(existing.resultData[key]) !== !hasValue(next.resultData[key])) return true;
-    if (String(existing.resultData[key] ?? '') !== String(next.resultData[key] ?? '')) return true;
-  }
-  const a = existing.testSelection ?? [];
-  const b = next.testSelection ?? [];
-  if (a.length !== b.length) return true;
-  return a.some((name, i) => name !== b[i]);
+  return existing.patientId !== next.patientId ||
+    existing.patientName !== next.patientName ||
+    existing.signature !== next.signature ||
+    existing.testType !== next.testType ||
+    !sameValue(existing.resultData, next.resultData) ||
+    !sameValue(existing.testSelection ?? [], next.testSelection ?? []);
 }
 
 const priorSnapshotId = (reportId: string, version: number): string => `${reportId}__v${version}`;
@@ -109,6 +120,9 @@ function buildPriorSnapshot(
     patientId: existing.patientId,
     version: existingVersion,
     ...toReportDoc({ ...existing, status: 'final', version: existingVersion }),
+    ...(existing.issuedSnapshot ? { issuedSnapshot: existing.issuedSnapshot } : {}),
+    ...(existing.issuedAt ? { issuedAt: existing.issuedAt } : {}),
+    ...(existing.issuedBy ? { issuedBy: existing.issuedBy } : {}),
     supersededBy: nextVersion,
     supersededAt: now,
     supersededByOperator: operator,
@@ -152,9 +166,15 @@ export function planReportWrite(args: {
     return { ok: false, ops: [], error: 'A new report needs an id before it can be written.' };
   }
 
+  if (existing?.withdrawnAt) {
+    return { ok: false, ops: [], error: 'This report has already been closed.' };
+  }
+  const issuance = { issuedAt: now, issuedBy: operator };
+
   // Brand-new report.
   if (!existing) {
-    const value = toReportDoc({ ...next, version: 1 });
+    const value = { ...toReportDoc({ ...next, version: 1 }),
+      ...(next.status === 'final' ? issuance : { draftRevision: 1 }) };
     return { ok: true, ops: [{ entity: 'reports', id, value }], issuing: next.status === 'final' };
   }
 
@@ -199,6 +219,7 @@ export function planReportWrite(args: {
             updatedBy: operator,
             updatedAt: now,
             amendReason: reason,
+            ...issuance,
           },
         },
       ],
@@ -206,9 +227,12 @@ export function planReportWrite(args: {
   }
 
   // Editing a draft (optionally promoting it to final).
-  const nextVersion = existingVersion + 1;
+  const nextVersion = 1;
   const value: Record<string, unknown> = {
-    ...toReportUpdateDoc({ ...next, version: existingVersion }, existingVersion),
+    ...toReportUpdateDoc({ ...next, version: 1 }, 1),
+    version: 1,
+    draftRevision: (existing.draftRevision ?? existingVersion) + 1,
+    ...(next.status === 'final' ? issuance : {}),
     updatedBy: operator,
     updatedAt: now,
   };

@@ -40,7 +40,7 @@ export function Card({
     <div
       onPointerMove={trackSpotlight}
       className={cn(
-        'rounded-3xl border border-[var(--elevated-border)] bg-surface-container-lowest shadow-card',
+        'ui-surface border border-[var(--elevated-border)] bg-surface-container-lowest shadow-card',
         PADS[pad],
         interactive && 'card-hover spotlight cursor-pointer',
         className,
@@ -70,7 +70,12 @@ export function SectionTitle({
     // so on a 360px phone the subtitle wrapped to two lines while `items-end`
     // parked the buttons in the middle of it. Below ~330px of content the buttons
     // now drop to their own row instead of squeezing the title.
-    <div className={cn('mb-3 flex flex-wrap items-end justify-between gap-3', className)}>
+    <div
+      className={cn(
+        'ui-section-heading mb-4 flex flex-wrap items-end justify-between gap-3',
+        className,
+      )}
+    >
       <div className="min-w-0 flex-1 basis-40">
         <h2 className="text-[15px] font-semibold tracking-[-0.01em] text-on-surface sm:text-lg">
           {title}

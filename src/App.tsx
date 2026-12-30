@@ -1,3 +1,4 @@
+import { requestWorkspaceNavigation } from './lib/workspace-navigation';
 import React, { useState, Suspense, lazy, useEffect } from 'react';
 import {
   BrowserRouter,
@@ -111,10 +112,11 @@ function DashboardShell() {
   const [searchParams, setSearchParams] = useSearchParams();
   const activeTab = tabParam && DASHBOARD_TABS.includes(tabParam) ? tabParam : 'dashboard';
   const setActiveTab = (tab: string) => {
-    navigate(tab === 'dashboard' ? '/dashboard' : `/dashboard/${tab}`);
+    if (tab === activeTab) return;
+    requestWorkspaceNavigation(() => navigate(tab === 'dashboard' ? '/dashboard' : `/dashboard/${tab}`));
   };
   const navigateWithParams = (path: string, params: Record<string, string>) => {
-    navigate(`${path}?${new URLSearchParams(params).toString()}`);
+    requestWorkspaceNavigation(() => navigate(`${path}?${new URLSearchParams(params).toString()}`));
   };
   const [patientsTabAction, setPatientsTabAction] = useState<string | null>(null);
   const [reportsTabAction, setReportsTabAction] = useState<string | null>(null);
@@ -147,11 +149,7 @@ function DashboardShell() {
   }, [location.key]);
 
   return (
-    <DashboardLayout
-      activeTab={activeTab}
-      setActiveTab={setActiveTab}
-      onRegisterPatient={() => navigateWithParams('/dashboard/patients', { action: 'add' })}
-    >
+    <DashboardLayout activeTab={activeTab} setActiveTab={setActiveTab}>
       {/* Blocking overlay when the terms text no longer matches what this
           account accepted. Inside the authenticated shell, so no clinical data
           is rendered behind it while it is up. */}
@@ -230,7 +228,7 @@ function BackButtonController() {
     let teardown: (() => void) | null = null;
     let disposed = false;
     void installAndroidBackButton({
-      goBack: () => navigate(-1),
+      goBack: () => { requestWorkspaceNavigation(() => navigate(-1)); },
       onExitHint: message => toast.info(message, 2000),
     }).then(remove => {
       if (disposed) remove();

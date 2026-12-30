@@ -33,6 +33,8 @@
 export default {
   appId: 'com.pathomitra.desktop',
   productName: 'PathoMitra',
+  // Both native modules ship Node-API binaries that load in the pinned Electron runtime.
+  npmRebuild: false,
   copyright: 'Copyright © 2026 Naitik Raj',
   directories: {
     output: 'release-desktop',

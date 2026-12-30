@@ -1,5 +1,6 @@
+import Github from './GithubIcon';
 import { Link } from 'react-router-dom';
-import { ArrowUp, Github, Mail } from 'lucide-react';
+import { ArrowUp, Mail } from 'lucide-react';
 import { GITHUB_URL } from '../lib/contact';
 
 const SUPPORT_EMAIL = 'pathomitra@healthcarediagnosticscenter.in';

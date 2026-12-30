@@ -16,6 +16,7 @@
  * real patient records. Known fields are still validated.
  */
 import { z } from 'zod';
+import type { IssuedReportSnapshot } from './issued-report';
 import { captureError } from './telemetry';
 
 /** ISO-8601 written by the client today; see also `serverTimestamp` migration. */
@@ -85,7 +86,8 @@ export type UserProfile = z.infer<typeof UserSchema> & { id: string };
  */
 export const PatientSchema = z.looseObject({
   name: z.string().max(100).default(''),
-  age: z.union([z.number().int().min(0).max(150), z.string().max(4)]).default('0'),
+  age: z.union([z.number().int().min(0).max(54787), z.string().max(8)]).default(''),
+  ageUnit: z.enum(['years', 'months', 'days']).optional(),
   gender: z.string().max(10).default('other'),
   phone: z.string().max(20).optional(),
   doctorName: z.string().max(100).optional(),
@@ -100,6 +102,9 @@ export const PatientSchema = z.looseObject({
    * and filters on it, because "who owes us" is a question asked at the counter
    * while the patient is standing there, not in the Bills register.
    */
+  archivedAt: timestampString.optional(),
+  archivedBy: z.string().optional(),
+  archiveReason: z.string().optional(),
   dueAmount: z.coerce.number().min(0).max(10_000_000).optional(),
   dueNote: z.string().max(200).optional(),
   dueUpdatedAt: timestampString.optional(),
@@ -114,9 +119,18 @@ export function dueOf(patient: Pick<PatientRecord, 'dueAmount'>): number {
 }
 
 /** Numeric age, or `undefined` when the stored value is not a sane number. */
-export function ageAsNumber(patient: Pick<PatientRecord, 'age'>): number | undefined {
-  const n = typeof patient.age === 'number' ? patient.age : parseInt(patient.age, 10);
-  return Number.isFinite(n) && n >= 0 && n <= 150 ? n : undefined;
+export function ageAsNumber(patient: Pick<PatientRecord, 'age' | 'ageUnit'>): number | undefined {
+  const raw = String(patient.age).trim();
+  if (!/^\d+$/.test(raw)) return undefined;
+  const amount = Number(raw);
+  const years = patient.ageUnit === 'days' ? amount / 365.25 :
+    patient.ageUnit === 'months' ? amount / 12 : amount;
+  return years <= 150 ? years : undefined;
+}
+
+export function patientAgeLabel(patient?: Pick<PatientRecord, 'age' | 'ageUnit'> | null): string {
+  if (!patient || ageAsNumber(patient) === undefined) return 'Unknown';
+  return `${patient.age} ${patient.ageUnit ?? 'years'}`;
 }
 
 /**
@@ -148,6 +162,7 @@ export interface PatientDraftInput {
   /** Raw form value — numeric string, number, or empty.
    */
   age: string | number;
+  ageUnit?: 'years' | 'months' | 'days';
   gender: string;
   phone?: string;
   doctorName?: string;
@@ -225,10 +240,16 @@ export function toPatientDueDoc(
 
 /** Shared construction for both patient write builders. */
 function patientDocFields(input: PatientDraftInput): Record<string, unknown> {
-  const parsed = Number.parseInt(String(input.age ?? '').trim(), 10);
+  const raw = String(input.age ?? '').trim();
+  const ageUnit = input.ageUnit ?? 'years';
+  const parsed = raw === '' ? '' : Number(raw);
+  if (raw !== '' && (!/^\d+$/.test(raw) || ageAsNumber({ age: raw, ageUnit }) === undefined)) {
+    throw new Error('Enter a valid whole-number age, or leave it blank if unknown.');
+  }
   const doc: Record<string, unknown> = {
     name: input.name.trim(),
-    age: Number.isFinite(parsed) ? Math.min(150, Math.max(0, parsed)) : 0,
+    age: parsed,
+    ageUnit,
     gender: input.gender,
     createdAt: input.createdAt ?? new Date().toISOString(),
   };
@@ -330,6 +351,26 @@ export const ReportSchema = z.looseObject({
   updatedBy: z.string().max(128).optional(),
   updatedAt: timestampString.optional(),
   amendReason: z.string().max(500).optional(),
+  issuedSnapshot: z.custom<IssuedReportSnapshot>(value => {
+    if (!value || typeof value !== 'object') return false;
+    const snapshot = value as Partial<IssuedReportSnapshot>;
+    return typeof snapshot.settingsId === 'string' &&
+      PatientSchema.safeParse(snapshot.patient).success &&
+      typeof snapshot.patient?.id === 'string' &&
+      !!snapshot.tests && typeof snapshot.tests === 'object';
+  }).optional(),
+  draftRevision: z.number().int().min(1).optional(),
+  issuedAt: timestampString.optional(),
+  issuedBy: z.string().optional(),
+  withdrawnAt: timestampString.optional(),
+  withdrawnBy: z.string().optional(),
+  withdrawalReason: z.string().optional(),
+  deliveredAt: timestampString.optional(),
+  deliveredBy: z.string().optional(),
+  deliveryNote: z.string().optional(),
+  criticalContactAt: timestampString.optional(),
+  criticalContactBy: z.string().optional(),
+  criticalContactNote: z.string().optional(),
 
   /**
    * True when the stored status was missing or unrecognised, so the record was
@@ -492,6 +533,15 @@ export const InvoiceSchema = z.looseObject({
   paidAmount: z.coerce.number().min(0).max(10_000_000).default(0),
   paidAt: timestampString.optional(),
   paymentMode: PaymentModeSchema.optional(),
+  paymentEntries: z.array(z.object({
+    kind: z.enum(['receipt', 'refund']),
+    amount: z.number().positive().max(10_000_000),
+    mode: PaymentModeSchema,
+    at: z.string(),
+    actor: z.string(),
+    reason: z.string().optional(),
+  })).optional(),
+  legacyPaidAmount: z.number().min(0).optional(),
   /** Referral attribution at bill time (see {@link InvoiceReferralSchema}). */
   referral: InvoiceReferralSchema.optional(),
   /** Patient's referrer as typed — the source the referral was matched from. */

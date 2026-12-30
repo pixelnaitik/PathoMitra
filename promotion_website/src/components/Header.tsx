@@ -1,7 +1,8 @@
+import Github from './GithubIcon';
 import { useEffect, useState } from 'react';
 import { AnimatePresence, motion, useScroll, useSpring } from 'motion/react';
 import { Link, useLocation } from 'react-router-dom';
-import { ArrowRight, Github, Menu, Microscope, X } from 'lucide-react';
+import { ArrowRight, Menu, Microscope, X } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { mailto, GITHUB_URL } from '../lib/contact';
 import { Button } from './ui';

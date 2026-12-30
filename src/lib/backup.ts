@@ -29,9 +29,7 @@
  *     contains patient data, so "send a copy to the cloud" is the user's
  *     decision, never something the app does quietly.
  *
- * Restore is an upsert and never a delete: a snapshot can be merged onto a device
- * that has recorded things since, and an older or partial file cannot silently
- * destroy newer data.
+ * Restore adds records missing on this device and preserves matching IDs.
  */
 import type { EntityName } from '../data/types';
 import {
@@ -189,11 +187,13 @@ export async function buildBackup(): Promise<BackupFile> {
   const data: Record<string, BackupDocuments[]> = {};
   const counts: BackupCounts = {};
 
-  for (const collection of BACKUP_COLLECTIONS) {
-    const docs = await repo.list(collection);
-    data[collection] = docs.map(doc => toBackupDoc(doc.id, doc.data()));
-    counts[collection] = docs.length;
-  }
+  await repo.transaction(async tx => {
+    for (const collection of BACKUP_COLLECTIONS) {
+      const docs = await tx.list(collection);
+      data[collection] = docs.map(doc => toBackupDoc(doc.id, doc.data()));
+      counts[collection] = docs.length;
+    }
+  });
 
   return {
     app: 'PathoMitra',
@@ -320,6 +320,7 @@ export function parseBackup(raw: string): BackupFile {
 export interface RestoreResult extends BackupSummary {
   /** Collections in the file that this build does not recognise. */
   skipped: string[];
+  conflicts: number;
 }
 
 /**
@@ -340,50 +341,113 @@ function planRestore(backup: BackupFile): { steps: RestorePlanStep[]; skipped: s
       skipped.push(collection);
       continue;
     }
+    const ids = new Set<string>();
     for (const doc of docs) {
       if (typeof doc.id !== 'string' || doc.id.length === 0) {
         throw new Error(
           `Restore aborted before any change: a document in "${collection}" has no valid id.`,
         );
       }
+      if (ids.has(doc.id)) throw new Error(`Backup contains a duplicate record in ${collection}.`);
+      ids.add(doc.id);
     }
     steps.push({ entity: collection as EntityName, docs });
   }
   return { steps, skipped };
 }
 
-/**
- * Merge a snapshot into the local store, upserting by document id.
- *
- * Everything is validated first (see {@link planRestore}) so a malformed file
- * never mutates the database. The writes then run inside a single store
- * transaction. On the native store that is a real SQLCipher transaction, and on
- * the desktop it is one atomic main-process write (`DesktopRepository.transaction`
- * → `bridge.db.commit`, P0.4) — so a failure part-way through rolls every record
- * back and the pre-restore data is left exactly as it was: the restore either
- * fully applies or fully does not. The browser/localStorage adapter cannot offer
- * that (it is a sequential upsert) and says so in `webRepository.ts`; it is a
- * development store, never the one a lab's records live in.
- * Because restore is an *upsert and never a delete*, the previous dataset also
- * survives a snapshot later judged bad, and a retried restore converges rather
- * than duplicating. The success count is reported only for a completed
- * transaction; a mid-write failure throws instead of returning a partial count.
- */
+export interface RestorePreview {
+  backup: BackupFile;
+  newRecords: number;
+  conflicts: number;
+  skipped: string[];
+  missingLinks: number;
+}
+
+function countMissingRestoreLinks(steps: RestorePlanStep[], existing: Map<string, Set<string>>): number {
+  const available = new Map([...existing].map(([entity, ids]) => [entity, new Set(ids)]));
+  for (const { entity, docs } of steps) {
+    const ids = available.get(entity) ?? new Set<string>();
+    docs.forEach(row => ids.add(row.id));
+    available.set(entity, ids);
+  }
+  let missing = 0;
+  for (const { entity, docs } of steps) {
+    for (const row of docs) {
+      if (existing.get(entity)?.has(row.id)) continue;
+      const snapshot = row.issuedSnapshot as { settingsId?: unknown } | undefined;
+      const links: [string, unknown][] =
+        entity === 'reports' || entity === 'reportVersions' || entity === 'invoices'
+          ? [['patients', row.patientId]] : [];
+      if (entity === 'reports' || entity === 'reportVersions') links.push(['meta', snapshot?.settingsId]);
+      if (entity === 'reportVersions' || entity === 'reportNotes') links.push(['reports', row.reportId]);
+      for (const [table, id] of links) {
+        if (typeof id === 'string' && id && !available.get(table)?.has(id)) missing++;
+      }
+    }
+  }
+  return missing;
+}
+
+const linkedTables = ['patients', 'reports', 'meta'] as const;
+
+export async function previewRestore(backup: BackupFile): Promise<RestorePreview> {
+  const repo = await initDataStore();
+  const { steps, skipped } = planRestore(backup);
+  const existing = new Map<string, Set<string>>();
+  for (const entity of new Set([...linkedTables, ...steps.map(step => step.entity)])) {
+    existing.set(entity, new Set((await repo.list(entity)).map(row => row.id)));
+  }
+  let newRecords = 0;
+  let conflicts = 0;
+  for (const { entity, docs } of steps) {
+    const existingIds = existing.get(entity)!;
+    for (const doc of docs) {
+      if (existingIds.has(doc.id)) conflicts++;
+      else newRecords++;
+    }
+  }
+  return { backup, newRecords, conflicts, skipped, missingLinks: countMissingRestoreLinks(steps, existing) };
+}
+
+export async function previewRestoreByName(fileName: string, passphrase?: string) {
+  return previewRestore(await openBackup(await readAppTextFile(await backupPathFor(fileName)), passphrase));
+}
+
+export async function previewRestoreFromText(raw: string, passphrase?: string) {
+  return previewRestore(await openBackup(raw, passphrase));
+}
+
+/** Recover missing records and preserve every record already on the device. */
 export async function restoreBackup(backup: BackupFile): Promise<RestoreResult> {
   const repo = await initDataStore();
   const { steps, skipped } = planRestore(backup);
 
   const counts: BackupCounts = {};
   let restored = 0;
+  let conflicts = 0;
 
   await repo.transaction(async tx => {
+    const existing = new Map<string, Set<string>>();
+    for (const entity of new Set([...linkedTables, ...steps.map(step => step.entity)])) {
+      existing.set(entity, new Set((await tx.list(entity)).map(row => row.id)));
+    }
+    if (countMissingRestoreLinks(steps, existing)) {
+      throw new Error('Recovery blocked. The backup is missing linked patients, reports, or report settings. Use a complete backup.');
+    }
     for (const { entity, docs } of steps) {
+      const existingIds = existing.get(entity)!;
+      counts[entity] = 0;
       for (const doc of docs) {
         const { id, ...value } = doc;
+        if (existingIds.has(id)) {
+          conflicts++;
+          continue;
+        }
         await tx.set(entity, id, value);
         restored += 1;
+        counts[entity] += 1;
       }
-      counts[entity] = docs.length;
     }
   });
 
@@ -392,7 +456,7 @@ export async function restoreBackup(backup: BackupFile): Promise<RestoreResult> 
   // it had before the restore — silently the wrong tariff, with no error.
   await loadPriceList({ force: true });
 
-  return { createdAt: backup.createdAt, counts, totalRecords: restored, skipped };
+  return { createdAt: backup.createdAt, counts, totalRecords: restored, skipped, conflicts };
 }
 
 /** Restore the named snapshot from the device's backup folder. */

@@ -26,7 +26,7 @@ import { X } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { DURATION, EASE, SPRING } from '../../lib/motion';
 import { BACK_PRIORITY, useBackHandler } from '../../lib/back-button';
-import { IconButton } from './Button';
+import { Button, IconButton } from './Button';
 
 export interface SheetProps {
   open: boolean;
@@ -247,8 +247,8 @@ export function Sheet({
               // where the unit parses (src/index.css) — a bare `92dvh` is dropped
               // on a WebView predating it, which let a long report table grow past
               // the top of the screen.
-              'relative flex overlay-max-h [--dvh-max:92] w-full flex-col overflow-hidden rounded-t-4xl',
-              'border border-[var(--elevated-border)] bg-surface fold:rounded-4xl fold:shadow-float',
+              'ui-sheet relative flex overlay-max-h [--dvh-max:92] w-full flex-col overflow-hidden',
+              'border border-[var(--elevated-border)] bg-surface fold:shadow-float',
               WIDTHS[width],
               className,
             )}
@@ -269,7 +269,7 @@ export function Sheet({
                 <span className="h-1.5 w-10 rounded-full bg-outline-variant" />
               </div>
               {(title || description) && (
-                <div className="flex items-start justify-between gap-4 px-5 pb-3 pt-4 fold:pt-5">
+                <div className="flex items-start justify-between gap-4 px-4 pb-4 pt-4 sm:px-6 fold:pt-5">
                   <div className="min-w-0">
                     {title && (
                       <h2
@@ -296,14 +296,10 @@ export function Sheet({
                 </div>
               )}
             </motion.div>
-            <div className="min-h-0 flex-1 overflow-y-auto overscroll-x-contain px-5 pb-4">
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-x-contain px-4 pb-4 sm:px-6">
               {children}
             </div>
-            {footer && (
-              <div className="border-t border-outline-variant/60 bg-surface-container-low/60 px-5 py-4 pb-[calc(1rem+var(--safe-bottom))]">
-                {footer}
-              </div>
-            )}
+            {footer && <div className="ui-sheet-footer">{footer}</div>}
           </motion.div>
         </motion.div>
       )}
@@ -320,43 +316,66 @@ export function ConfirmSheet({
   title,
   message,
   confirmLabel = 'Delete',
+  confirmVariant = 'danger',
   loading,
+  reasonLabel,
+  onConfirmReason,
 }: {
   open: boolean;
   onClose: () => void;
-  onConfirm: () => void;
+  onConfirm?: () => void;
+  reasonLabel?: string;
+  onConfirmReason?: (reason: string) => void;
   title: string;
   message: ReactNode;
   confirmLabel?: string;
+  confirmVariant?: 'brand' | 'danger';
   loading?: boolean;
 }) {
+  const [reason, setReason] = useState('');
+  if (!open && reason) setReason('');
+  const close = () => {
+    setReason('');
+    onClose();
+  };
   return (
     <Sheet
       open={open}
-      onClose={onClose}
+      onClose={close}
       title={title}
       width="sm"
       footer={
-        <div className="flex gap-3">
-          <button
-            type="button"
-            onClick={onClose}
-            className="h-12 flex-1 rounded-full bg-surface-container-high text-[15px] font-semibold text-on-surface transition active:scale-[0.97]"
-          >
+        <div className="ui-form-actions">
+          <Button variant="outline" onClick={close}>
             Cancel
-          </button>
-          <button
-            type="button"
-            disabled={loading}
-            onClick={onConfirm}
-            className="h-12 flex-1 rounded-full bg-error text-[15px] font-semibold text-on-error shadow-card transition hover:brightness-110 active:scale-[0.97] disabled:opacity-50"
+          </Button>
+          <Button
+            variant={confirmVariant}
+            loading={loading}
+            disabled={!!onConfirmReason && !reason.trim()}
+            onClick={() => {
+              if (onConfirmReason) onConfirmReason(reason.trim());
+              else onConfirm?.();
+            }}
           >
-            {loading ? 'Working…' : confirmLabel}
-          </button>
+            {confirmLabel}
+          </Button>
         </div>
       }
     >
-      <p className="pb-2 text-sm leading-relaxed text-on-surface-variant">{message}</p>
+      <div className="pb-2 text-sm leading-relaxed text-on-surface-variant">{message}</div>
+      {onConfirmReason && (
+        <label className="mt-3 block text-sm font-semibold">
+          {reasonLabel ?? 'Reason'}
+          <textarea
+            value={reason}
+            onChange={event => setReason(event.target.value)}
+            maxLength={500}
+            rows={3}
+            className="ui-field mt-2 w-full border border-outline-variant bg-surface px-3 py-2 text-on-surface"
+          />
+        </label>
+      )}
     </Sheet>
   );
 }

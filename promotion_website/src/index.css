@@ -1225,3 +1225,9 @@
   transform-origin: left center;
   transition: transform 0.3s ease;
 }
+
+/* Keep the public site steady on mobile and keep keyboard focus visible. */
+html { overflow-x: clip; }
+button { white-space: nowrap; }
+code, pre { font-variant-numeric: slashed-zero; }
+blockquote { hanging-punctuation: first last; }

@@ -87,7 +87,7 @@
  */
 import type { LabSettings } from './settings';
 import type { PatientRecord, ReportRecord } from './models';
-import { ageAsNumber } from './models';
+import { ageAsNumber, patientAgeLabel } from './models';
 import type { ReportLegalLines } from './report-compliance';
 import { reportStatusView } from './report-status';
 import { findTestInfo, resolveReferenceRange } from './pathology-tests';
@@ -237,7 +237,8 @@ export function buildReportModel(
   const gender = patient?.gender;
   const results = (report.resultData || {}) as Record<string, unknown>;
   const methods = new Map<string, string[]>();
-  const categoryOf = (name: string) => findTestInfo(name)?.category || 'GENERAL';
+  const lookup = (name: string) => report.issuedSnapshot ? report.issuedSnapshot.tests[name]?.test : findTestInfo(name);
+  const categoryOf = (name: string) => lookup(name)?.category || 'GENERAL';
 
   // Sections in print order. 'byCategory' merges a category's tests into one
   // band; 'ordered' keeps the order the lab ordered in and starts a new band
@@ -257,7 +258,7 @@ export function buildReportModel(
 
   let printedRows = 0;
   names.forEach(name => {
-    const info = findTestInfo(name);
+    const info = lookup(name);
     const category = categoryOf(name);
     const raw = results[name];
     const result = raw === undefined || raw === null ? '' : String(raw).trim();
@@ -274,24 +275,14 @@ export function buildReportModel(
       return;
     }
 
-    const range = resolveReferenceRange(info?.ranges, age, gender);
+    const range = report.issuedSnapshot?.tests[name]?.interval ?? resolveReferenceRange(info?.ranges, age, gender);
+    const verified = !range.unverifiedForPatient;
     let flag: 'up' | 'down' | null = null;
-    if (result && range.values && Number.isFinite(Number(result))) {
+    if (verified && result && range.values && Number.isFinite(Number(result))) {
       const value = Number(result);
       if (range.values.min !== undefined && value < range.values.min) flag = 'down';
       else if (range.values.max !== undefined && value > range.values.max) flag = 'up';
     }
-
-    /*
-     * `range.unverifiedForPatient` / `range.reason` are deliberately NOT printed.
-     * They used to append a '*' / '†' to the interval and open a
-     * "REFERENCE INTERVAL NOTES" block under the table; the owner removed both on
-     * 2026-10-17 after reviewing real sheets, because on a pad form the markers
-     * read as part of the number. The reason this is survivable is that the
-     * computation still happens and is still tested: `resolveReferenceRange` keeps
-     * returning the caveat, and `pathology-tests.test.ts` fails if a band goes
-     * missing — so the composer can surface it even though the paper does not.
-     */
 
     if (info?.method) {
       const list = methods.get(info.method) || [];
@@ -302,9 +293,9 @@ export function buildReportModel(
     printedRows += 1;
     appendRow(category, {
       name: winAnsiSafe(name),
-      result: winAnsiSafe(result),
+      result: winAnsiSafe(result || (report.issuedSnapshot ? 'Not reported' : '')),
       unit: winAnsiSafe(info?.unit || ''),
-      refLabel: winAnsiSafe(dashRange(range.label)),
+      refLabel: winAnsiSafe(verified || !report.issuedSnapshot ? dashRange(range.label) : 'Not verified'),
       flag,
       isGroupRow: false,
     });
@@ -581,6 +572,11 @@ function drawFullHeader(ctx: PassContext): number {
     // prints none of it — and no identity block is added, because it would land
     // on top of artwork that is already on the paper.
     y += p.sectionGap;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9);
+    ink(doc, palette.BLACK);
+    doc.text(winAnsiSafe(version > 1 ? 'AMENDED v' + version : statusView.label.toUpperCase()), mLeft, y + 3);
+    y += 6;
   } else if (layout.template === 'classic') {
     stroke(doc, palette.BLACK);
     doc.setLineWidth(0.9);
@@ -724,10 +720,7 @@ function drawFullHeader(ctx: PassContext): number {
   const col2 = mLeft + 97;
   const rawGender = (patient?.gender || '').trim();
   const genderText = rawGender ? rawGender.charAt(0).toUpperCase() + rawGender.slice(1) : 'N/A';
-  const ageText =
-    patient?.age !== undefined && patient?.age !== null && String(patient.age) !== ''
-      ? String(patient.age)
-      : 'N/A';
+  const ageText = patientAgeLabel(patient);
 
   label('Patient Name', mLeft, startY);
   doc.setFont('helvetica', 'normal');
@@ -744,11 +737,11 @@ function drawFullHeader(ctx: PassContext): number {
   );
 
   label('Age', col2, startY);
-  value(`: ${ageText} yrs`, col2 + 23, startY);
+  value(`: ${ageText}`, col2 + 23, startY);
   label('Sex', col2, startY + lh + nameOffset);
   value(`: ${genderText}`, col2 + 23, startY + lh + nameOffset);
   const collected = formatStamp(report.createdAt);
-  label('Collected', col2, startY + lh * 2 + nameOffset);
+  label('Recorded', col2, startY + lh * 2 + nameOffset);
   value(`: ${collected || 'N/A'}`, col2 + 23, startY + lh * 2 + nameOffset);
 
   // Specimen: the catalogue already carries it, and a pathology result read
@@ -757,7 +750,7 @@ function drawFullHeader(ctx: PassContext): number {
   const specimens = Array.from(
     new Set(
       (report.testSelection || [])
-        .map(n => findTestInfo(n)?.specimen)
+        .map(n => report.issuedSnapshot ? report.issuedSnapshot.tests[n]?.test?.specimen : findTestInfo(n)?.specimen)
         .filter((s): s is string => Boolean(s)),
     ),
   );
@@ -773,7 +766,7 @@ function drawFullHeader(ctx: PassContext): number {
   doc.setFontSize(8);
   doc.setCharSpace(0);
   ink(doc, palette.INK_SOFT);
-  doc.text(winAnsiSafe(`Issued: ${collected || 'N/A'}`), right, startY, { align: 'right' });
+  doc.text(winAnsiSafe(`Issued: ${formatStamp(report.issuedAt) || collected || 'N/A'}`), right, startY, { align: 'right' });
   if (version > 1) {
     doc.setFont('helvetica', 'bold');
     ink(doc, palette.BRAND_DARK);
@@ -886,7 +879,7 @@ function continuationTopMm(ctx: PassContext): number {
     // titles, leaving the top half of the sheet empty (the 2.7.x sheets).
     // The artwork's own lead-in is the lab's top margin plus its section gap, so
     // the badge that hangs below the printed ribbon stays clear.
-    return ctx.padContentTopMm ?? p.mTop;
+    return Math.max(ctx.padContentTopMm ?? p.mTop, p.mTop + p.sectionGap + 7);
   }
   return RUNNING_HEADER_MM + SPACE.sm;
 }
@@ -895,8 +888,19 @@ function continuationTopMm(ctx: PassContext): number {
 function startContinuationPage(ctx: PassContext): number {
   // The share letterhead is full-bleed artwork: it belongs on every sheet whether
   // or not anything is printed over it.
-  if (ctx.layout.template === 'blank') paintBackground(ctx);
-  else drawRunningHeader(ctx);
+  if (ctx.layout.template === 'blank') {
+    paintBackground(ctx);
+    const { doc, layout, palette, input, statusView, version, p } = ctx;
+    const identity = [input.patient?.name || input.report.patientName,
+      input.patient?.id || input.report.patientId, input.report.id].filter(Boolean).join(' · ');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    ink(doc, palette.BLACK);
+    const identityLine = doc.splitTextToSize(winAnsiSafe(identity), layout.printable.width)[0] ?? '';
+    doc.text(identityLine, layout.margins.left, p.mTop + p.sectionGap + 3);
+    doc.text(winAnsiSafe((version > 1 ? 'AMENDED v' + version : statusView.label.toUpperCase()) + ' · continued'),
+      layout.margins.left, p.mTop + p.sectionGap + 6);
+  } else drawRunningHeader(ctx);
   return continuationTopMm(ctx);
 }
 

@@ -22,7 +22,6 @@ import {
   Printer,
   Search,
   ShieldAlert,
-  Trash2,
   FileDown,
   Plus,
   Loader2,
@@ -54,11 +53,11 @@ import { useAuth } from '../../contexts/AuthContext';
 import {
   balanceOf,
   buildInvoiceDraft,
-  deleteInvoice,
   generateMissingBills,
   planMissingBills,
   raiseInvoice,
   recordPayment,
+  loadDailyClose,
   voidInvoice,
   summarise,
   type InvoiceDraft,
@@ -126,10 +125,27 @@ export default function BillsPage() {
   /** Payment sheet. */
   const [payTarget, setPayTarget] = useState<InvoiceRecord | null>(null);
   const [payAmount, setPayAmount] = useState('');
+  const [refundReason, setRefundReason] = useState<string | null>(null);
+  const [closeDay, setCloseDay] = useState(() => {
+    const now = new Date();
+    return new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  });
+  const [dailyClose, setDailyClose] = useState<{ day: string; data: Awaited<ReturnType<typeof loadDailyClose>> } | null>(null);
+  const [closeBusy, setCloseBusy] = useState(false);
+
+  const refreshDailyClose = async () => {
+    setCloseBusy(true);
+    try {
+      setDailyClose({ day: closeDay, data: await loadDailyClose(closeDay) });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Could not calculate daily close.');
+    } finally {
+      setCloseBusy(false);
+    }
+  };
   const [payMode, setPayMode] = useState<PaymentMode>('cash');
   const [voidTarget, setVoidTarget] = useState<InvoiceRecord | null>(null);
   const [voidReason, setVoidReason] = useState('');
-  const [deleteTarget, setDeleteTarget] = useState<InvoiceRecord | null>(null);
   const [detailTarget, setDetailTarget] = useState<InvoiceRecord | null>(null);
 
   /**
@@ -360,17 +376,21 @@ export default function BillsPage() {
     if (!payTarget) return;
     setBusyId(payTarget.id);
     try {
-      const amount = payAmount.trim() === '' ? payTarget.amount : Number(payAmount);
+      const amount = payAmount.trim() === '' && refundReason === null ? balanceOf(payTarget) : Number(payAmount);
       const updated = await recordPayment(payTarget.id, {
-        amount: Number.isFinite(amount) ? amount : 0,
+        amount,
         mode: payMode,
+        actor,
+        ...(refundReason !== null ? { refundReason } : {}),
       });
       toast.success(
-        updated.status === 'paid'
+        refundReason !== null ? 'Refund recorded.' : updated.status === 'paid'
           ? `${updated.patientName}'s bill is settled.`
           : `Recorded ${formatMoney(updated.paidAmount)} of ${formatMoney(updated.amount)}.`,
       );
       setPayTarget(null);
+      setRefundReason(null);
+      setDailyClose(null);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Payment not recorded.');
     } finally {
@@ -413,23 +433,22 @@ export default function BillsPage() {
   const loading = bills.loading && bills.items.length === 0;
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
+    <div className="ui-work-page">
+      <div className="ui-list-toolbar" role="group" aria-label="Billing actions">
         <div className="flex-1">
-          <h2 className="text-2xl font-bold tracking-tight text-primary">Bills</h2>
           <p className="text-sm text-on-surface-variant">
             Raise a bill from a patient's order, print it, take payment, and read the day's
             collection.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" size="lg" onClick={exportRegister} disabled={rows.length === 0}>
+          <Button variant="outline" size="md" onClick={exportRegister} disabled={rows.length === 0}>
             <FileDown className="h-4 w-4" aria-hidden="true" />
             Export CSV
           </Button>
           <Button
             variant="outline"
-            size="lg"
+            size="md"
             onClick={() => void openBulkRun()}
             disabled={bulkBusy}
             title="Raise a bill for every registered patient who does not have one yet"
@@ -443,8 +462,7 @@ export default function BillsPage() {
           </Button>
           <Button
             variant="brand"
-            size="lg"
-            shine
+            size="md"
             onClick={() => {
               setNewBillOpen(true);
               resetNewBill();
@@ -455,6 +473,33 @@ export default function BillsPage() {
           </Button>
         </div>
       </div>
+
+      <Card>
+        <SectionTitle title="Daily billing close" />
+        <p className="mb-3 text-sm text-on-surface-variant">Receipts and refunds by transaction date, across all bills. Refresh before closing the drawer.</p>
+        <div className="flex flex-wrap items-center gap-2">
+          <TextInput type="date" aria-label="Close date" value={closeDay} className="w-auto"
+            onChange={event => { setCloseDay(event.target.value); setDailyClose(null); }} />
+          <Button variant="outline" loading={closeBusy} disabled={!closeDay} onClick={() => void refreshDailyClose()}>Calculate close</Button>
+        </div>
+        {dailyClose?.day === closeDay && (
+          <div className="mt-4 space-y-2 text-sm" aria-live="polite">
+            {[...dailyClose.data.movements].map(([mode, amounts]) => (
+              <div key={mode} className="flex flex-wrap gap-x-3 gap-y-1">
+                <strong>{MODE_LABEL[mode]}</strong>
+                <span>Received {formatMoney(amounts.received)}</span>
+                <span>Refunded {formatMoney(amounts.refunded)}</span>
+                <span>Net {formatMoney(amounts.received - amounts.refunded)}</span>
+              </div>
+            ))}
+            {!dailyClose.data.movements.size && <p>No itemized payments or refunds on this date.</p>}
+            <MoneyLine label="Net across all methods" value={formatMoney([...dailyClose.data.movements.values()].reduce((sum, mode) => sum + mode.received - mode.refunded, 0))} strong />
+            <MoneyLine label="Current unpaid invoices" value={formatMoney(dailyClose.data.outstanding)} />
+            <MoneyLine label="Patient opening balances, separate" value={formatMoney(dailyClose.data.openingBalances)} />
+            {dailyClose.data.legacy > 0 && <p className="font-semibold">Legacy receipts totaling {formatMoney(dailyClose.data.legacy)} lack itemized history and are excluded from the daily totals. Compare with your previous records.</p>}
+          </div>
+        )}
+      </Card>
 
       {/* What the last bulk run did — kept on screen until dismissed, because the
           skipped list is the part that needs a human afterwards. */}
@@ -662,12 +707,12 @@ export default function BillsPage() {
                   setPayTarget(invoice);
                   setPayAmount(String(balanceOf(invoice)));
                   setPayMode('cash');
+                  setRefundReason(null);
                 }}
                 onVoid={() => {
                   setVoidTarget(invoice);
                   setVoidReason('');
                 }}
-                onDelete={() => setDeleteTarget(invoice)}
               />
             ))}
           </ListGroup>
@@ -686,6 +731,7 @@ export default function BillsPage() {
         open={!!bulkPlan}
         onClose={() => setBulkPlan(null)}
         onConfirm={() => void runBulk()}
+        confirmVariant="brand"
         loading={bulkBusy}
         title="Generate pending bills"
         confirmLabel={`Raise ${bulkPlan?.billable.length ?? 0} bill${bulkPlan?.billable.length === 1 ? '' : 's'}`}
@@ -778,7 +824,7 @@ export default function BillsPage() {
           ) : (
             <>
               <div className="overflow-hidden rounded-2xl border border-outline-variant/30">
-                <table className="w-full text-left text-xs">
+                <table className="ui-table text-left text-xs">
                   <thead className="bg-surface-container-low/60">
                     <tr>
                       <th className="px-3 py-2 font-semibold">Test / profile</th>
@@ -898,7 +944,7 @@ export default function BillsPage() {
       <Sheet
         open={!!payTarget}
         onClose={() => setPayTarget(null)}
-        title={payTarget ? `Payment — ${payTarget.patientName}` : 'Payment'}
+        title={refundReason !== null ? "Record refund" : payTarget ? `Payment — ${payTarget.patientName}` : "Payment"}
         width="sm"
         footer={
           <div className="flex gap-3">
@@ -912,7 +958,7 @@ export default function BillsPage() {
               loading={busyId === payTarget?.id}
               onClick={applyPayment}
             >
-              Record payment
+              {refundReason !== null ? "Record refund" : "Record payment"}
             </Button>
           </div>
         }
@@ -924,13 +970,16 @@ export default function BillsPage() {
               <strong>{formatMoney(payTarget.amount)}</strong>, already collected{' '}
               <strong>{formatMoney(payTarget.paidAmount)}</strong>.
             </p>
-            <Field label="Amount received (₹)" hint="Leave blank for the full balance.">
+            <Field label={refundReason !== null ? "Amount returned (₹)" : "Amount received (₹)"} hint={refundReason === null ? "Leave blank for the full balance." : undefined}>
               <TextInput
                 value={payAmount}
                 onChange={e => setPayAmount(e.target.value)}
                 inputMode="decimal"
               />
             </Field>
+            {refundReason !== null && <Field label="Refund reason" required>
+              <TextInput value={refundReason} onChange={event => setRefundReason(event.target.value)} />
+            </Field>}
             <Field label="Mode">
               <Select value={payMode} onChange={e => setPayMode(e.target.value as PaymentMode)}>
                 {(Object.keys(MODE_LABEL) as PaymentMode[]).map(mode => (
@@ -978,6 +1027,15 @@ export default function BillsPage() {
               <DetailCell label="Referrer" value={detailTarget.doctorName || 'Self'} />
               <DetailCell label="Status" value={detailTarget.status} />
             </dl>
+            {detailTarget.status !== 'void' && detailTarget.paidAmount > 0 && (
+              <Button variant="outline" onClick={() => {
+                setPayTarget(detailTarget);
+                setDetailTarget(null);
+                setPayAmount('');
+                setPayMode(detailTarget.paymentMode ?? 'cash');
+                setRefundReason('');
+              }}>Record refund</Button>
+            )}
             <Card pad="sm">
               <SectionTitle title="As printed" />
               <ul className="mt-2 space-y-1 text-xs">
@@ -1081,25 +1139,6 @@ export default function BillsPage() {
         </div>
       </Sheet>
 
-      <ConfirmSheet
-        open={!!deleteTarget}
-        title="Delete bill record"
-        confirmLabel="Delete"
-        message="This removes the bill entirely — not a cancellation. Use it only for a bill that was never printed and never paid."
-        onClose={() => setDeleteTarget(null)}
-        onConfirm={async () => {
-          if (!deleteTarget) return;
-          try {
-            await deleteInvoice(deleteTarget.id);
-            toast.info('Bill record deleted.');
-            setDeleteTarget(null);
-          } catch (err) {
-            toast.error('Delete failed.');
-            console.error(err);
-          }
-        }}
-      />
-
       <PrintDialog
         open={!!printJob}
         job={printJob}
@@ -1119,7 +1158,6 @@ function BillRow({
   onPrint,
   onPay,
   onVoid,
-  onDelete,
 }: {
   invoice: InvoiceRecord;
   busy: boolean;
@@ -1127,7 +1165,6 @@ function BillRow({
   onPrint: () => void;
   onPay: () => void;
   onVoid: () => void;
-  onDelete: () => void;
 }) {
   const balance = balanceOf(invoice);
   const tone =
@@ -1195,19 +1232,6 @@ function BillRow({
               }}
             >
               <XCircle className="h-4 w-4" />
-            </IconButton>
-          )}
-          {invoice.status === 'void' && (
-            <IconButton
-              label={`Delete voided bill for ${invoice.patientName}`}
-              size="sm"
-              className="text-on-surface-variant hover:bg-error-container hover:text-error"
-              onClick={e => {
-                e.stopPropagation();
-                onDelete();
-              }}
-            >
-              <Trash2 className="h-4 w-4" />
             </IconButton>
           )}
         </div>

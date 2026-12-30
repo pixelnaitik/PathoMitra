@@ -12,7 +12,7 @@ import {
   sum,
   db,
 } from '../../data/fs';
-import { deletePatientCascade, deleteReportCascade } from '../../lib/cascades';
+import { archivePatient, withdrawReport } from '../../lib/record-lifecycle';
 import { readReports, readPatients } from '../../lib/models';
 import { handleFirestoreError, OperationType } from '../../lib/firestore-errors';
 import { Users, FileText, Plus, Trash2, UserPlus, IndianRupee, ChevronRight } from 'lucide-react';
@@ -80,7 +80,7 @@ export default function OverviewPage({
   onManageReport?: (reportId: string) => void;
   onCreateReportForPatient?: (patientId: string) => void;
 }) {
-  const { role } = useAuth();
+  const { role, user } = useAuth();
   const toast = useToast();
   const [stats, setStats] = useState({
     patients: 0,
@@ -136,7 +136,7 @@ export default function OverviewPage({
     const unsubRecentReports = onSnapshot(
       qReports,
       s => {
-        setRecentReports(readReports(s.docs));
+        setRecentReports(readReports(s.docs).filter(report => !report.withdrawnAt));
         scheduleStatsRefresh();
       },
       error => {
@@ -148,7 +148,7 @@ export default function OverviewPage({
     const unsubRecentPatients = onSnapshot(
       qPatients,
       s => {
-        setRecentPatients(readPatients(s.docs));
+        setRecentPatients(readPatients(s.docs).filter(patient => !patient.archivedAt));
         scheduleStatsRefresh();
       },
       error => {
@@ -215,7 +215,7 @@ export default function OverviewPage({
     // space-y-6: the same page-section rhythm every other dashboard tab uses, so
     // switching tabs does not change the vertical beat. 16px stays reserved for
     // gutters *inside* a group (the two stat tiles) and the page padding.
-    <div className="space-y-6">
+    <div className="ui-work-page">
       {/* First-run guidance — shown only to a completely empty lab. The server
           counts can legitimately read zero for a role that may not aggregate, so
           the activity lists have the final say before claiming there is nothing. */}
@@ -348,7 +348,7 @@ export default function OverviewPage({
           />
 
           <div className="overflow-x-auto hidden md:block">
-            <table className="w-full text-left border-collapse">
+            <table className="ui-table text-left border-collapse">
               <thead>
                 <tr className="border-b border-outline-variant/60 text-[11px] font-semibold uppercase tracking-[0.06em] text-on-surface-variant">
                   <th className="pb-3 pr-4 font-semibold">Patient</th>
@@ -400,7 +400,7 @@ export default function OverviewPage({
                             setPatientToDelete(patient);
                           }}
                           className="rounded-full p-2 text-on-surface-variant transition hover:bg-error-container hover:text-error cursor-pointer"
-                          aria-label={`Delete ${patient.name}`}
+                          aria-label={`Archive ${patient.name}`}
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
@@ -451,7 +451,7 @@ export default function OverviewPage({
                       setPatientToDelete(patient);
                     }}
                     className="rounded-full p-2.5 text-on-surface-variant hover:bg-error-container hover:text-error active:scale-95"
-                    aria-label={`Delete ${patient.name}`}
+                    aria-label={`Archive ${patient.name}`}
                   >
                     <Trash2 className="w-5 h-5" />
                   </button>
@@ -493,7 +493,7 @@ export default function OverviewPage({
           />
 
           <div className="overflow-x-auto hidden md:block">
-            <table className="w-full text-left border-collapse">
+            <table className="ui-table text-left border-collapse">
               <thead>
                 <tr className="border-b border-outline-variant/60 text-[11px] uppercase tracking-[0.06em] text-on-surface-variant">
                   <th className="pb-3 pr-4 font-semibold">Patient & test</th>
@@ -571,10 +571,13 @@ export default function OverviewPage({
                           <button
                             onClick={e => {
                               e.stopPropagation();
-                              setReportToDelete(item);
+                              if (item.itemType === 'report') setReportToDelete(item);
+                              else setPatientToDelete(item);
                             }}
                             className="rounded-full p-2 text-on-surface-variant transition hover:bg-error-container hover:text-error cursor-pointer"
-                            aria-label="Delete report"
+                            aria-label={
+                              item.itemType === 'report' ? 'Close report' : 'Archive patient'
+                            }
                           >
                             <Trash2 className="w-4 h-4" />
                           </button>
@@ -651,10 +654,13 @@ export default function OverviewPage({
                     <button
                       onClick={e => {
                         e.stopPropagation();
-                        setReportToDelete(item);
+                        if (item.itemType === 'report') setReportToDelete(item);
+                        else setPatientToDelete(item);
                       }}
                       className="rounded-full p-2.5 text-on-surface-variant hover:bg-error-container hover:text-error active:scale-95"
-                      aria-label={`Delete report for ${name}`}
+                      aria-label={
+                        item.itemType === 'report' ? `Close report for ${name}` : `Archive ${name}`
+                      }
                     >
                       <Trash2 className="w-5 h-5" />
                     </button>
@@ -685,65 +691,38 @@ export default function OverviewPage({
         </Card>
       </div>
 
-      {/* Delete Patient Confirmation */}
       <ConfirmSheet
         open={!!patientToDelete}
         onClose={() => setPatientToDelete(null)}
-        title="Delete patient"
-        message={
-          <>
-            Are you sure you want to delete{' '}
-            <strong className="font-semibold text-on-surface">{patientToDelete?.name}</strong>? This
-            will remove their record from the registry.
-          </>
-        }
-        onConfirm={async () => {
+        title="Archive patient"
+        confirmLabel="Archive patient"
+        message="The patient leaves the active list. Their reports and bills stay available."
+        onConfirmReason={async reason => {
           if (!patientToDelete) return;
           try {
-            // Cascades through the patient's reports, public mirrors, notes and
-            // invoices in committed batches, so nothing is orphaned.
-            await deletePatientCascade(patientToDelete.id);
-            toast.success(`Removed ${patientToDelete.name}'s record`);
+            await archivePatient(patientToDelete.id, user?.displayName ?? 'Local user', reason);
             setPatientToDelete(null);
+            toast.success('Patient archived');
           } catch (err) {
-            handleFirestoreError(err, OperationType.DELETE, 'patients');
-            toast.error('Could not delete the patient record');
+            toast.error(err instanceof Error ? err.message : 'Could not archive the patient');
           }
         }}
       />
 
-      {/* Delete Report Confirmation */}
       <ConfirmSheet
         open={!!reportToDelete}
         onClose={() => setReportToDelete(null)}
-        title="Delete report"
-        message={
-          <>
-            This will remove the report and its invoice for{' '}
-            <strong className="font-semibold text-on-surface">
-              {reportToDelete?.patientName || reportToDelete?.name}
-            </strong>
-            . The patient's own record is kept.
-          </>
-        }
-        onConfirm={async () => {
-          if (!reportToDelete) return;
+        title="Close report"
+        confirmLabel="Close report"
+        message="The report and any linked bills stay in the lab history."
+        onConfirmReason={async reason => {
+          if (!reportToDelete || reportToDelete.itemType !== 'report') return;
           try {
-            const isReport = reportToDelete.itemType === 'report';
-            if (isReport) {
-              // Deleting a report must never delete the patient: this used to
-              // remove the patient record and every invoice under their name.
-              await deleteReportCascade(reportToDelete.id);
-              setReportToDelete(null);
-              toast.success('Report deleted');
-            } else {
-              await deletePatientCascade(reportToDelete.id);
-              setReportToDelete(null);
-              toast.success('Patient and their records deleted');
-            }
+            await withdrawReport(reportToDelete.id, user?.displayName ?? 'Local user', reason);
+            setReportToDelete(null);
+            toast.success('Report closed');
           } catch (err) {
-            handleFirestoreError(err, OperationType.DELETE, 'reports');
-            toast.error('Could not delete the report');
+            toast.error(err instanceof Error ? err.message : 'Could not close the report');
           }
         }}
       />

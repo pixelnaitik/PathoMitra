@@ -1,4 +1,10 @@
 apply plugin: 'com.android.application'
+def androidxAppCompatVersion = rootProject.ext.androidxAppCompatVersion
+def androidxCoordinatorLayoutVersion = rootProject.ext.androidxCoordinatorLayoutVersion
+def coreSplashScreenVersion = rootProject.ext.coreSplashScreenVersion
+def junitVersion = rootProject.ext.junitVersion
+def androidxJunitVersion = rootProject.ext.androidxJunitVersion
+def androidxEspressoCoreVersion = rootProject.ext.androidxEspressoCoreVersion
 
 // ---------------------------------------------------------------------------
 // Version. The single source of truth is package.json, which standard-version
@@ -21,7 +27,8 @@ if (vMinor > 999 || vPatch > 999) {
         "minor and patch must both stay below 1000."
     )
 }
-def appVersionCode = vMajor * 1000000 + vMinor * 1000 + vPatch
+// Keep installation order increasing across the public version reset.
+def appVersionCode = 2009000 + (vMajor - 1) * 1000000 + vMinor * 1000 + vPatch
 def appVersionName = pkgJson.version ?: '1.0'
 logger.lifecycle("App version: versionName=${appVersionName} versionCode=${appVersionCode}")
 
@@ -112,9 +119,19 @@ android {
 // opened. It is the same string the manifest reports as versionName, so the
 // file name can never disagree with the installed version.
 // ---------------------------------------------------------------------------
-android.applicationVariants.all { variant ->
-    variant.outputs.all { output ->
-        output.outputFileName = "app-${variant.buildType.name}-${appVersionName}.apk"
+// AGP 9 exposes APKs through the public artifact API.
+androidComponents {
+    onVariants(selector().all()) { variant ->
+        def capitalizedName = variant.name.capitalize()
+        def versionedApk = tasks.register("copy" + capitalizedName + "VersionedApk", Copy) {
+            from(variant.artifacts.get(com.android.build.api.artifact.SingleArtifact.APK.INSTANCE))
+            include '*.apk'
+            into(layout.buildDirectory.dir("outputs/versioned-apk/" + variant.name))
+            rename { name -> name.replace('.apk', "-" + appVersionName + ".apk") }
+        }
+        tasks.matching { it.name == "assemble" + capitalizedName }.configureEach {
+            finalizedBy(versionedApk)
+        }
     }
 }
 
@@ -144,7 +161,6 @@ dependencies {
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
-    implementation project(':capacitor-cordova-android-plugins')
 }
 
 apply from: 'capacitor.build.gradle'

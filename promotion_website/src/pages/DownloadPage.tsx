@@ -1,3 +1,4 @@
+import Github from '../components/GithubIcon';
 /**
  * /download — the honest landing spot for the store badges while neither
  * channel is publicly hosted (Play listing blocked on the real identity .env
@@ -9,7 +10,7 @@
  * opening the real store/CDN link and the card status flips automatically.
  */
 import { motion } from 'motion/react';
-import { Github, Mail, Smartphone, Monitor, CircleDashed, CircleCheck } from 'lucide-react';
+import { Mail, Smartphone, Monitor, CircleDashed, CircleCheck } from 'lucide-react';
 import Header from '../components/Header';
 import Footer from '../components/Footer';
 import { StoreBadge } from '../components/StoreBadge';
@@ -38,7 +39,7 @@ const PLATFORMS = [
 
 export default function DownloadPage() {
   return (
-    <div className="min-h-dvh bg-background font-sans text-on-surface selection:bg-accent/20">
+    <div className="min-h-svh bg-background font-sans text-on-surface selection:bg-accent/20">
       <PageTransition>
         <Header />
         <main id="main-content" className="pb-24 pt-20 sm:pt-24">

@@ -1,6 +1,7 @@
 package com.pathomitra.app;
 
 import android.os.Bundle;
+import androidx.activity.EdgeToEdge;
 import android.view.WindowManager;
 
 import com.getcapacitor.BridgeActivity;
@@ -33,5 +34,6 @@ public class MainActivity extends BridgeActivity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
 
         super.onCreate(savedInstanceState);
+        EdgeToEdge.enable(this);
     }
 }

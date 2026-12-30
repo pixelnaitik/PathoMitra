@@ -12,7 +12,6 @@ import {
   ChevronRight,
   PanelLeftClose,
   RefreshCw,
-  UserPlus,
   Microscope,
   Stethoscope,
   Moon,
@@ -28,6 +27,8 @@ import { CommandSearch } from '../../components/CommandSearch';
 import { KeyboardShortcutsDialog } from '../../components/KeyboardShortcutsDialog';
 import NotificationCenter from '../../components/NotificationCenter';
 import type { NotificationLink } from '../../lib/notification-engine';
+import { PageActionsContext } from '../../components/ui/page-actions-context';
+import { requestWorkspaceNavigation } from '../../lib/workspace-navigation';
 import { Tooltip, useToast } from '../../components/ui';
 import { readSettings, writeSettings } from '../../lib/settings';
 import { useBrandLogo, DEFAULT_BRAND_LOGO_SRC, SPLASH_BRAND_LOGO_SRC } from '../../lib/brand-logo';
@@ -105,16 +106,15 @@ export default function DashboardLayout({
   children,
   activeTab,
   setActiveTab,
-  onRegisterPatient,
 }: {
   children: React.ReactNode;
   activeTab: string;
   setActiveTab: (tab: string) => void;
-  onRegisterPatient?: () => void;
 }) {
   const { user, role, logout } = useAuth();
   const toast = useToast();
   const navigate = useNavigate();
+  const [pageActionSlot, setPageActionSlot] = useState<HTMLDivElement | null>(null);
 
   // Brand tile: the uploaded lab logo everywhere in the shell, except on the
   // logged-in home page (Overview), which follows the splash branding — the
@@ -139,7 +139,7 @@ export default function DashboardLayout({
       const url = param
         ? `/dashboard/${tab}?${param}=${encodeURIComponent(id)}`
         : `/dashboard/${tab}`;
-      navigate(url);
+      requestWorkspaceNavigation(() => navigate(url));
     },
     [setActiveTab, navigate],
   );
@@ -225,9 +225,9 @@ export default function DashboardLayout({
   const handleNotificationOpen = useCallback(
     (link: NotificationLink) => {
       const path = `/dashboard/${link.tab}`;
-      navigate(
+      requestWorkspaceNavigation(() => navigate(
         link.param ? `${path}?${link.param.key}=${encodeURIComponent(link.param.value)}` : path,
-      );
+      ));
     },
     [navigate],
   );
@@ -350,22 +350,6 @@ export default function DashboardLayout({
    * which on Overview covered the "Reports Issued" tile and on the earlier build
    * covered the Reports desk's own "Manage" button.
    */
-  const fabVisible =
-    !!onRegisterPatient && !['patients', 'dashboard'].includes(activeTab) && !mobileMenuOpen;
-
-  /**
-   * `overflow-x-clip`, not a bare `overflow-y-auto`. Per CSS, an `overflow-x:
-   * visible` next to a scrolling `overflow-y` computes to `auto`, so the page
-   * scroller was silently a *horizontal* scrollport too: any descendant whose
-   * min-content width exceeded the column (the Settings action bar, a wide
-   * table) let the whole page pan sideways — and because the header and the tab
-   * bar are fixed outside that scrollport, the content detached from them and
-   * both looked misaligned. `clip` keeps the axis non-scrollable, which also
-   * stops `scrollIntoView` from panning the page while it centres a nav chip.
-   */
-  const contentPadBottom = fabVisible
-    ? 'pb-[calc(var(--safe-bottom)_+_8.5rem)]'
-    : 'pb-[calc(var(--safe-bottom)_+_5.25rem)]';
 
   return (
     // `shell-h` (src/index.css) is the `100vh` → `100dvh` fallback chain. A bare
@@ -373,7 +357,7 @@ export default function DashboardLayout({
     // html/body/#root — so on a WebView predating the unit the declaration was
     // dropped, the shell collapsed, the inner scroller vanished, and the fixed
     // header and tab bar floated over the middle of the page.
-    <div className="relative flex shell-h overflow-hidden bg-background">
+    <div data-workspace className="relative flex shell-h overflow-hidden bg-background">
       {/* Mobile Sidebar Overlay */}
       {mobileMenuOpen && (
         <div
@@ -392,6 +376,7 @@ export default function DashboardLayout({
         }}
         transition={{ type: 'spring', stiffness: 320, damping: 34 }}
         aria-label="Main navigation"
+        inert={isMobile && !mobileMenuOpen}
         className={cn(
           // pt/pb-safe: the panel is full-bleed under the status bar and the
           // gesture pill in the APK, so its own top and bottom rows need the
@@ -561,9 +546,9 @@ export default function DashboardLayout({
                 edge and four icons at the other with a void between them. It now
                 always renders and truncates, so the bar names where you are on a
                 320px screen too. */}
-              <h2 className="min-w-0 flex-1 truncate text-[17px] font-bold tracking-[-0.02em] text-on-surface capitalize fold:flex-none">
+              <h1 className="min-w-0 flex-1 truncate text-[17px] font-bold tracking-[-0.02em] text-on-surface capitalize fold:flex-none">
                 {navItems.find(n => n.id === activeTab)?.label ?? activeTab}
-              </h2>
+              </h1>
             </div>
             {/* `shrink-0`: flex items default to `min-width: auto`, so on a 320px
               handset the four 40px tools were the only thing the header could
@@ -580,7 +565,7 @@ export default function DashboardLayout({
               </button>
               <NotificationCenter
                 onOpen={handleNotificationOpen}
-                onOpenSettings={() => navigate('/dashboard/settings?section=notifications')}
+                onOpenSettings={() => requestWorkspaceNavigation(() => navigate('/dashboard/settings?section=notifications'))}
               />
               <button
                 onClick={toggleThemeMode}
@@ -644,22 +629,9 @@ export default function DashboardLayout({
           onTouchMove={handlePullTouchMove}
           onTouchEnd={handlePullTouchEnd}
           className={cn(
-            // Split into pt/px rather than `p-`, and that is load-bearing: a
-            // `md:p-8` shorthand sorts *after* a base `pb-…` utility in the
-            // stylesheet, so it silently overwrote the bottom gutter on every
-            // viewport ≥ 768px — which, now that `fold:` also demands 480px of
-            // height, is exactly a landscape phone. Measured: at 800×360 the last
-            // row sat 97px under the tab bar. With no shorthand there is nothing
-            // left for a variant to clobber.
-            //
-            // `--shell-gutter` is the header's and the tab bar's inset too, so the
-            // three share one left edge. `overflow-x-clip` (see the note on
-            // `contentPadBottom`) stops this scroller being a sideways scrollport
-            // that detaches the page from the fixed bars.
-            'flex-1 overflow-y-auto overflow-x-clip pt-[var(--shell-gutter)] pr-[var(--shell-gutter)] pl-[var(--shell-gutter)] md:pt-[var(--shell-gutter-lg)] md:pr-[var(--shell-gutter-lg)] md:pl-[var(--shell-gutter-lg)] scrollbar-hide overscroll-contain',
-            contentPadBottom,
-            // Rail mode has neither the pill nor the FAB over the content, but
-            // the gesture bar still crosses the bottom edge on the APK.
+            'min-h-0 flex-1 overflow-y-auto overflow-x-clip pt-[var(--shell-gutter)] pr-[var(--shell-gutter)] pl-[var(--shell-gutter)] md:pt-[var(--shell-gutter-lg)] md:pr-[var(--shell-gutter-lg)] md:pl-[var(--shell-gutter-lg)] scrollbar-hide overscroll-contain',
+            'pb-4 scroll-pt-4 scroll-pb-4',
+            // Reserve the device inset when navigation moves to the side rail.
             'fold:pb-[calc(var(--shell-gutter-lg)_+_var(--safe-bottom))]',
           )}
         >
@@ -701,39 +673,25 @@ export default function DashboardLayout({
             </div>
           </div>
           <StorageModeBanner />
-          <div className="max-w-7xl mx-auto">{children}</div>
+          <PageActionsContext.Provider value={pageActionSlot}>
+            <div className="max-w-7xl mx-auto">{children}</div>
+          </PageActionsContext.Provider>
         </div>
 
-        {/* Floating quick action — register a patient from anywhere (mobile only) */}
-        <AnimatePresence>
-          {fabVisible && (
-            <motion.button
-              initial={{ scale: 0, rotate: -120, opacity: 0 }}
-              animate={{ scale: 1, rotate: 0, opacity: 1 }}
-              exit={{ scale: 0, rotate: 120, opacity: 0 }}
-              whileHover={{ scale: 1.08 }}
-              whileTap={{ scale: 0.9 }}
-              transition={{ type: 'spring', stiffness: 380, damping: 20 }}
-              onClick={onRegisterPatient}
-              aria-label="Register patient"
-              className="fold:hidden fixed right-[calc(var(--shell-gutter)_+_var(--safe-right))] md:right-[calc(var(--shell-gutter-lg)_+_var(--safe-right))] bottom-[calc(var(--safe-bottom)_+_5.25rem)] z-40 flex h-14 w-14 items-center justify-center rounded-full bg-primary text-on-primary shadow-float active:scale-95"
-            >
-              <UserPlus className="w-6 h-6" aria-hidden="true" />
-            </motion.button>
-          )}
-        </AnimatePresence>
+        <footer className="workspace-bottom">
+        <div className="ui-page-action-slot" ref={setPageActionSlot} />
 
-        {/* Mobile bottom tab bar — floating pill navigation */}
+        {/* Mobile navigation stays outside the scrolling workspace. */}
         <nav
           aria-label="Primary"
           className={cn(
-            'fold:hidden fixed bottom-[max(0.75rem,calc(var(--safe-bottom)_+_0.5rem))] left-3 right-3 sm:left-6 sm:right-6 max-w-lg mx-auto z-40 bg-surface-container-lowest/90 backdrop-blur-xl border border-[var(--elevated-border)] rounded-full shadow-raised overflow-hidden',
+            'workspace-dock fold:hidden',
             // The drawer carries the same destinations and paints over the bar —
             // leaving it up just collides with the sign-out row.
             mobileMenuOpen && 'hidden',
           )}
         >
-          <div className="grid grid-cols-4 h-15 px-2">
+          <div className="grid min-h-14 grid-cols-4 px-1">
             {bottomNavItems.map(item => (
               <button
                 key={item.id}
@@ -745,7 +703,7 @@ export default function DashboardLayout({
                 }}
                 aria-current={activeTab === item.id ? 'page' : undefined}
                 className={cn(
-                  'relative flex flex-col items-center justify-center gap-1 text-[10.5px] font-bold transition-colors min-h-11 active:scale-90',
+                  'relative flex flex-col items-center justify-center gap-1 whitespace-nowrap text-xs font-semibold transition-colors min-h-12',
                   // Ring drawn inward: the bar clips its children, so the default
                   // outward offset got sliced into a stray vertical line at the edge.
                   'focus-visible:[outline-offset:-3px]',
@@ -753,30 +711,15 @@ export default function DashboardLayout({
                 )}
               >
                 <span className="relative flex h-8 w-8 items-center justify-center">
-                  {activeTab === item.id && (
-                    <motion.span
-                      layoutId="bottomnav-active"
-                      transition={{ type: 'spring', stiffness: 500, damping: 35 }}
-                      className="absolute inset-0 rounded-full bg-accent/12"
-                    />
-                  )}
-                  <motion.span
-                    animate={
-                      activeTab === item.id
-                        ? { scale: [1, 0.7, 1.12, 1], y: [0, 3, -2, 0] }
-                        : { scale: 1, y: 0 }
-                    }
-                    transition={{ duration: 0.45, ease: 'easeOut' }}
-                    className="relative"
-                  >
-                    <item.icon className="w-[22px] h-[22px]" aria-hidden="true" />
-                  </motion.span>
+                  {activeTab === item.id && <span className="dock-highlight" aria-hidden="true" />}
+                  <item.icon className="relative h-5 w-5" aria-hidden="true" />
                 </span>
                 <span>{item.label}</span>
               </button>
             ))}
           </div>
         </nav>
+        </footer>
       </main>
 
       {/* Global overlays */}

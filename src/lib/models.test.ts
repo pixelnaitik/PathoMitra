@@ -42,7 +42,7 @@ describe('readPatient', () => {
     // An out-of-range age is rejected by the schema, exactly as the rules do.
     const patient = readPatient('bad1', {
       name: 'Impossible',
-      age: 999,
+      age: 99999,
       gender: 'other',
       createdAt: 'x',
     });

@@ -11,7 +11,11 @@ import {
   writeBatch,
   db,
 } from '../../data/fs';
-import { deleteReportCascade } from '../../lib/cascades';
+import {
+  recordCriticalContact,
+  recordReportDelivery,
+  withdrawReport,
+} from '../../lib/record-lifecycle';
 import { useCollectionList, type ListFilter } from '../../hooks/useCollectionList';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { handleFirestoreError, OperationType } from '../../lib/firestore-errors';
@@ -71,6 +75,8 @@ import { recalculateCBC } from '../../lib/report-calculations';
 import { readSettings } from '../../lib/settings';
 import { countPageUnits, estimatePrintedPages, resolveReportLayout } from '../../lib/report-layout';
 import { buildReportDocument } from '../../lib/report-pdf';
+import { captureIssuedReport } from '../../lib/issued-report';
+import type { LabSettings } from '../../lib/settings';
 import {
   buildReportLegalLines,
   resolveSigner,
@@ -86,6 +92,7 @@ import { createdAtRangeFilters } from '../../lib/date-range';
 import { generateDefaultTemplateImage } from '../../lib/default-template';
 import {
   readReports,
+  readPatient,
   readPatients,
   ageAsNumber,
   normalizeReportStatus,
@@ -160,6 +167,9 @@ export default function ReportsPage({
   const [toDate, setToDate] = useState('');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
+  const [queueFilter, setQueueFilter] = useState('active');
+  const [criticalTarget, setCriticalTarget] = useState<ReportRecord | null>(null);
+  const [deliveryTarget, setDeliveryTarget] = useState<ReportRecord | null>(null);
   const [selectedReport, setSelectedReport] = useState<SelectedReport | null>(null);
   // The read-only viewing dashboard: card taps and Preview land here, while the
   // editable Report Details sheet is reached through Edit / Finish draft.
@@ -459,13 +469,57 @@ export default function ReportsPage({
    * transaction on the native store). Reports merge (so an immutable field like
    * `createdBy` is never blanked by a patch); history rows are written whole.
    */
+  const [issueReview, setIssueReview] = useState<{
+    patient: string; details: string; missing: number; unverified: number;
+    resolve: (approved: boolean) => void;
+  } | null>(null);
+
   const commitReportOps = async (ops: ReportWriteOp[]): Promise<void> => {
     if (ops.length === 0) return;
     const batch = writeBatch(db);
     for (const op of ops) {
       const ref = doc(collection(db, op.entity), op.id);
-      if (op.entity === 'reports') batch.set(ref, op.value, { merge: true });
-      else batch.set(ref, op.value);
+      if (op.entity !== 'reports') {
+        batch.set(ref, op.value);
+        continue;
+      }
+      const value = { ...op.value };
+      if (value.status === 'final') {
+        const patientRow = await getDoc(doc(db, 'patients', String(value.patientId)));
+        const patient = patientRow.exists() ? readPatient(patientRow.id, patientRow.data()) : undefined;
+        if (!patient || patient.archivedAt) throw new Error('Select an active patient before issuing.');
+        const previous = ops.find(item => item.entity === 'reportVersions');
+        if (!previous) value.patientName = patient.name;
+        const prior = previous?.value.issuedSnapshot as
+          Awaited<ReturnType<typeof captureIssuedReport>> | undefined;
+        const settingsDoc = prior ? await getDoc(doc(db, 'meta', prior.settingsId)) : null;
+        if (prior && !settingsDoc?.exists())
+          throw new Error('The original report settings are missing.');
+        const settings = settingsDoc?.exists()
+          ? (settingsDoc.data()?.settings as LabSettings)
+          : readSettings();
+        const names = [
+          ...((value.testSelection as string[]) ?? []),
+          ...Object.keys(value.resultData ?? {}),
+        ];
+        const leaves = [...new Set(expandTestSelection(names))];
+        const snapshot = await captureIssuedReport(prior?.patient ?? patient, [...names, ...leaves], settings);
+        if (prior) snapshot.tests = { ...snapshot.tests, ...prior.tests };
+        if (!leaves.length) throw new Error('Choose at least one test before issuing.');
+        const results = value.resultData as Record<string, unknown>;
+        const missing = leaves.filter(name => String(results?.[name] ?? '').trim() === '').length;
+        const unverified = leaves.filter(name => snapshot.tests[name]?.interval?.unverifiedForPatient).length;
+        const approved = await new Promise<boolean>(resolve => setIssueReview({
+          patient: snapshot.patient.name,
+          details: 'Patient ID ' + snapshot.patient.id,
+          missing, unverified, resolve,
+        }));
+        if (!approved) throw new Error('Review cancelled. Your edits are still open.');
+        value.issuedSnapshot = snapshot;
+        if (previous) Object.assign(value, { deliveredAt: '', deliveredBy: '', deliveryNote: '' });
+        batch.set(doc(db, 'meta', snapshot.settingsId), { settings });
+      }
+      batch.set(ref, value, { merge: true });
     }
     await batch.commit();
   };
@@ -495,9 +549,9 @@ export default function ReportsPage({
       version: target.version,
     };
     const snap = await getDoc(doc(db, 'reports', target.id));
-    if (!snap.exists()) return onScreen;
+    if (!snap.exists()) throw new Error('This report is no longer available.');
     const stored = normalizeReportStatus(snap.data()) as Partial<ReportRecord> | null;
-    if (!stored) return onScreen;
+    if (!stored) throw new Error('The stored report could not be read.');
     return { ...onScreen, ...stored, id: target.id };
   };
 
@@ -534,7 +588,8 @@ export default function ReportsPage({
 
       const patient = patients.find(p => p.id === newReport.patientId);
       const timestamp = new Date().toISOString();
-      const patientName = patient?.name || 'Unknown';
+      if (!patient || patient.archivedAt) throw new Error('Select an active patient.');
+      const patientName = patient.name;
 
       // Offline: no signing service, no patient-facing QR mirror, no billing.
       // The report is written straight to the encrypted local store. The
@@ -606,7 +661,7 @@ export default function ReportsPage({
         patientId: target.patientId,
         patientName: target.patientName,
         resultData: target.resultData,
-        signature: target.signature,
+        signature: issue ? operatorStamp(user) : target.signature,
         createdAt: target.createdAt,
         createdBy: target.createdBy,
         testType: target.testType,
@@ -691,8 +746,22 @@ export default function ReportsPage({
     report: ReportRecord,
     action: 'print' | 'preview' | 'download' | 'share' = 'print',
   ) => {
-    const s = readSettings();
-    const patient = patients.find(p => p.id === report.patientId) ?? null;
+    if (report.withdrawnAt) {
+      toast.error('This report was withdrawn and cannot be distributed.');
+      return;
+    }
+    const snapshot = report.issuedSnapshot;
+    const savedSettings = snapshot
+      ? await getDoc(doc(db, 'meta', snapshot.settingsId)).catch(() => null)
+      : null;
+    if (snapshot && !savedSettings?.exists()) {
+      toast.error('The original report settings are missing. Recover them from a backup.');
+      return;
+    }
+    const s = savedSettings?.exists()
+      ? (savedSettings.data()?.settings as LabSettings)
+      : readSettings();
+    const patient = snapshot?.patient ?? patients.find(p => p.id === report.patientId) ?? null;
 
     // Credential / issuance wording for this document, derived rather than typed
     // inline: an accreditation only prints when the operator has attested it, and
@@ -718,7 +787,7 @@ export default function ReportsPage({
       try {
         return await new Promise<string>(resolve => {
           const img = new Image();
-          img.crossOrigin = 'Anonymous';
+          img.crossOrigin = 'anonymous';
           img.onload = () => {
             const canvas = document.createElement('canvas');
             canvas.width = img.width;
@@ -756,7 +825,7 @@ export default function ReportsPage({
       return null;
     });
     if (!built) return;
-    const { doc, filename, pageCount, compacted } = built;
+    const { doc: pdf, filename, pageCount, compacted } = built;
 
     // Printing a draft stays possible on purpose — a bench prints one to review
     // it with the pathologist — but the paper is stamped DRAFT by the builder and
@@ -785,12 +854,12 @@ export default function ReportsPage({
         setPrintJob({
           title: `Report — ${spokenName(report.patientName)}`,
           filename,
-          pdfBase64: pdfToBase64(doc),
+          pdfBase64: pdfToBase64(pdf),
         });
         return;
       }
       try {
-        await printPdf(doc, filename);
+        await printPdf(pdf, filename);
       } catch (err) {
         console.error('Error opening the print dialog:', err);
         toast.error('Could not open the print dialog. Use Download instead.');
@@ -801,7 +870,7 @@ export default function ReportsPage({
       // an OEM reader), falling back to the print sheet only when the device
       // has no PDF-capable app at all.
       try {
-        const message = await previewPdf(doc, filename);
+        const message = await previewPdf(pdf, filename);
         // Non-null only when the tab was refused — the file was downloaded then,
         // so this is a detour to report, not a failure.
         if (message) toast.warning(message);
@@ -816,7 +885,7 @@ export default function ReportsPage({
       // where the user picks the real destination (WhatsApp, Drive, email…).
       try {
         const message = await sharePdf(
-          doc,
+          pdf,
           filename,
           'Diagnostic Report',
           `Diagnostic report for ${patient?.name || report.patientName || 'the patient'}`,
@@ -829,11 +898,11 @@ export default function ReportsPage({
         toast.error('Could not share the report. Use Download instead.');
       }
     } else {
-      // Download. `doc.save()` is silently dead in the WebView — including from
+      // Download. `pdf.save()` is silently dead in the WebView — including from
       // the two error toasts above that tell the user to use it — so on device
       // the file goes through the Filesystem plugin and names where it landed.
       try {
-        const message = await savePdf(doc, filename);
+        const message = await savePdf(pdf, filename);
         if (message) toast.success(message);
         // A toast is gone in three seconds and the operator is usually already
         // looking at the next screen, so on a device the same receipt is posted to
@@ -883,6 +952,14 @@ export default function ReportsPage({
   const filteredCombinedList = useMemo(() => {
     const terms = deferredSearch.split(/\s+/).filter(Boolean);
     return combinedList.filter(item => {
+      if (item.itemType === 'patient') {
+        if (item.archivedAt || queueFilter !== 'active') return false;
+      } else {
+        if (Boolean(item.withdrawnAt) !== (queueFilter === 'withdrawn')) return false;
+        if (queueFilter === 'review' && item.status !== 'draft') return false;
+        if (queueFilter === 'delivery' && (item.status !== 'final' || item.deliveredAt))
+          return false;
+      }
       if (terms.length > 0) {
         const haystack = [
           item.itemType === 'report' ? item.patientName : item.name || '',
@@ -904,7 +981,7 @@ export default function ReportsPage({
       if (toDate && day > toDate) return false;
       return true;
     });
-  }, [combinedList, deferredSearch, fromDate, toDate]);
+  }, [combinedList, deferredSearch, fromDate, toDate, queueFilter]);
 
   // An empty window used to look like an empty lab: searching for last month's
   // patient returned "no results" because only the newest page was loaded, and the
@@ -951,9 +1028,9 @@ export default function ReportsPage({
   };
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col md:flex-row justify-between gap-4">
-        <div className="flex flex-col sm:flex-row flex-1 max-w-md gap-2">
+    <div className="ui-work-page">
+      <div className="ui-list-toolbar" role="group" aria-label="Reports filters and actions">
+        <div className="ui-list-filters">
           <SearchField
             className="flex-1"
             placeholder="Filter by name, patient number, report id or test…"
@@ -974,15 +1051,26 @@ export default function ReportsPage({
             className="z-30 w-full sm:w-60"
           />
         </div>
-        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto shrink-0">
+        <div className="ui-list-actions">
+          <select
+            aria-label="Report work queue"
+            className="ui-field min-h-10 border border-outline-variant bg-surface px-3 py-2 text-sm"
+            value={queueFilter}
+            onChange={event => setQueueFilter(event.target.value)}
+          >
+            <option value="active">Active reports</option>
+            <option value="review">Drafts and review</option>
+            <option value="delivery">Ready for delivery</option>
+            <option value="withdrawn">Withdrawn and cancelled</option>
+          </select>
           <Button variant="outline" size="sm" onClick={exportFilteredCsv}>
             <FileSpreadsheet className="mr-2 h-4 w-4" aria-hidden="true" />
             Export CSV
           </Button>
           {role !== 'guest' && (
-            <Button variant="brand" size="sm" shine onClick={() => setIsModalOpen(true)}>
+            <Button variant="brand" size="md" onClick={() => setIsModalOpen(true)}>
               <FilePlus className="mr-1.5 h-4 w-4" aria-hidden="true" />
-              New Report
+              New report
             </Button>
           )}
         </div>
@@ -990,7 +1078,7 @@ export default function ReportsPage({
 
       {reportsList.loading && (
         <div
-          className="grid grid-cols-1 fold:grid-cols-2 lg:grid-cols-3 gap-6"
+          className="grid grid-cols-1 fold:grid-cols-2 lg:grid-cols-3 gap-4"
           aria-busy="true"
           aria-label="Loading reports"
         >
@@ -1071,7 +1159,7 @@ export default function ReportsPage({
       )}
 
       {filteredCombinedList.length > 0 && (
-        <div className="grid grid-cols-1 fold:grid-cols-2 lg:grid-cols-3 gap-6">
+        <div className="grid grid-cols-1 fold:grid-cols-2 lg:grid-cols-3 gap-4">
           {filteredCombinedList.map((item, idx) => {
             if (item.itemType === 'report') {
               const report = item;
@@ -1111,7 +1199,7 @@ export default function ReportsPage({
                     stiffness: 260,
                     damping: 24,
                   }}
-                  className="cursor-pointer bg-surface-container-lowest p-6 rounded-3xl border border-outline-variant/30 shadow-card hover:shadow-raised transition-shadow relative overflow-hidden group"
+                  className="cursor-pointer bg-surface-container-lowest p-4 ui-surface border border-outline-variant/30 shadow-card hover:shadow-raised transition-shadow relative overflow-hidden group"
                 >
                   <div className="absolute top-0 right-0 w-24 h-24 bg-accent/5 rounded-full -mr-8 -mt-8 transition duration-300 group-hover:scale-150 group-hover:bg-accent/10" />
 
@@ -1131,8 +1219,14 @@ export default function ReportsPage({
                           state pill is now the only upper-right badge, and it
                           reads from the same statusView that drives the icon. */}
                       <StatusPill tone={statusView.tone} dot>
-                        {statusView.label}
-                        {statusView.icon === 'amended' && ` v${Number(report.version) || 2}`}
+                        {report.withdrawnAt
+                          ? report.status === 'draft'
+                            ? 'Cancelled'
+                            : 'Withdrawn'
+                          : statusView.label}
+                        {statusView.icon === 'amended' &&
+                          !report.withdrawnAt &&
+                          ` v${Number(report.version) || 2}`}
                       </StatusPill>
                       <div className="relative">
                         <button
@@ -1158,7 +1252,7 @@ export default function ReportsPage({
                               exit={{ opacity: 0, scale: 0.95, y: -10 }}
                               className="absolute right-0 top-full mt-2 w-44 bg-surface-container-lowest/90 backdrop-blur-md rounded-xl shadow-float border border-outline-variant/20 overflow-hidden z-30"
                             >
-                              {report.status === 'draft' && (
+                              {report.status === 'draft' && !report.withdrawnAt && (
                                 <button
                                   role="menuitem"
                                   type="button"
@@ -1199,6 +1293,34 @@ export default function ReportsPage({
                                 <Download className="w-4 h-4 text-on-surface-variant" />
                                 Download
                               </button>
+                              {!report.withdrawnAt && (
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={e => {
+                                    e.stopPropagation();
+                                    setCriticalTarget(report);
+                                    setActiveMenuId(null);
+                                  }}
+                                  className="w-full px-4 py-3 text-left text-sm font-bold hover:bg-surface-container"
+                                >
+                                  Log critical contact
+                                </button>
+                              )}
+                              {report.status === 'final' && !report.withdrawnAt && (
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={e => {
+                                    e.stopPropagation();
+                                    setDeliveryTarget(report);
+                                    setActiveMenuId(null);
+                                  }}
+                                  className="w-full px-4 py-3 text-left text-sm font-bold hover:bg-surface-container"
+                                >
+                                  Record delivery
+                                </button>
+                              )}
                               <button
                                 role="menuitem"
                                 type="button"
@@ -1210,7 +1332,7 @@ export default function ReportsPage({
                                 className="w-full text-left px-4 py-3 text-sm font-bold text-error hover:bg-error-container/20 transition-colors flex items-center gap-2"
                               >
                                 <Trash2 className="w-4 h-4" />
-                                Delete
+                                {report.status === 'draft' ? 'Cancel draft' : 'Withdraw report'}
                               </button>
                             </motion.div>
                           )}
@@ -1328,7 +1450,7 @@ export default function ReportsPage({
                   }}
                   whileHover={{ y: -3 }}
                   whileTap={{ scale: 0.98 }}
-                  className="cursor-pointer bg-surface-container-lowest p-6 rounded-3xl border border-secondary/30 shadow-card hover:shadow-raised transition-shadow relative overflow-hidden group"
+                  className="cursor-pointer bg-surface-container-lowest p-4 ui-surface border border-secondary/30 shadow-card hover:shadow-raised transition-shadow relative overflow-hidden group"
                 >
                   <div className="absolute top-0 right-0 w-24 h-24 bg-secondary/5 rounded-full -mr-8 -mt-8 transition duration-300 group-hover:scale-150 group-hover:bg-secondary/10" />
 
@@ -1497,8 +1619,10 @@ export default function ReportsPage({
                   {isPatientDropdownOpen && (
                     <div className="absolute z-50 w-full mt-1 bg-surface-container-lowest border border-outline-variant/30 rounded-xl shadow-float max-h-48 overflow-y-auto top-full left-0">
                       {(() => {
-                        const filteredPatients = patients.filter(p =>
-                          p.name.toLowerCase().includes(patientSearchQuery.toLowerCase()),
+                        const filteredPatients = patients.filter(
+                          p =>
+                            !p.archivedAt &&
+                            p.name.toLowerCase().includes(patientSearchQuery.toLowerCase()),
                         );
                         return filteredPatients.length > 0 ? (
                           filteredPatients.map(p => (
@@ -1627,7 +1751,8 @@ export default function ReportsPage({
                     {composerMissing.length} of {composerTotal} ordered result
                     {composerTotal === 1 ? '' : 's'} left blank
                     {composerTotal === 1 ? ' prints as' : ' will print as'} an em dash on the
-                    report. Fill them now, or issue as it stands.
+                    report. Complete them before issuing, or issue with those results marked Not
+                    reported.
                   </span>
                 </p>
               )}
@@ -1973,7 +2098,7 @@ export default function ReportsPage({
         patient={viewerReport ? patients.find(p => p.id === viewerReport.patientId) : undefined}
         onClose={() => setViewerReport(null)}
         onEdit={() => {
-          if (viewerReport) setSelectedReport({ ...viewerReport });
+          if (viewerReport && !viewerReport.withdrawnAt) setSelectedReport({ ...viewerReport });
           setViewerReport(null);
         }}
         onOutput={action => {
@@ -2085,7 +2210,7 @@ export default function ReportsPage({
                         className="px-4 py-2 bg-primary-container text-on-primary-container text-sm font-bold rounded-lg hover:opacity-90 transition flex items-center gap-2"
                       >
                         <FileSignature className="w-4 h-4" aria-hidden="true" />
-                        Issue &amp; sign report
+                        Issue report
                       </button>
                     )}
                   </div>
@@ -2126,28 +2251,74 @@ export default function ReportsPage({
       </Sheet>
 
       <ConfirmSheet
-        open={!!reportToDelete}
-        onClose={() => setReportToDelete(null)}
-        onConfirm={async () => {
-          if (!reportToDelete) return;
+        open={!!issueReview}
+        title="Verify patient and report"
+        confirmVariant="brand"
+        confirmLabel="Confirm and issue"
+        message={issueReview && <div className="space-y-2">
+          <p className="font-semibold">{issueReview.patient}</p>
+          <p>{issueReview.details}</p>
+          {issueReview.missing > 0 && <p className="font-semibold">{issueReview.missing} results are missing and will be marked Not reported.</p>}
+          {issueReview.unverified > 0 && <p className="font-semibold">{issueReview.unverified} reference intervals are unverified. Review the lab’s approved ranges before issuing.</p>}
+          <p>Match the patient’s name and ID against the lab record. Confirm that the results are ready to release.</p>
+        </div>}
+        onClose={() => { issueReview?.resolve(false); setIssueReview(null); }}
+        onConfirm={() => { issueReview?.resolve(true); setIssueReview(null); }}
+      />
+      <ConfirmSheet
+        open={!!criticalTarget}
+        onClose={() => setCriticalTarget(null)}
+        confirmVariant="brand"
+        title="Log critical result contact"
+        confirmLabel="Save contact"
+        reasonLabel="Test, who you contacted, method and outcome"
+        message="Use your lab’s contact procedure. This entry records a contact or attempt and does not send a message."
+        onConfirmReason={async note => {
+          if (!criticalTarget) return;
           try {
-            // Report + patient-facing mirror + staff note + invoice, committed
-            // together. The patient's own record is never touched.
-            await deleteReportCascade(reportToDelete.id);
-            setReportToDelete(null);
-            toast.success(`Report for ${reportToDelete.patientName} deleted.`);
-          } catch (err) {
-            handleFirestoreError(err, OperationType.DELETE, 'reports');
-            toast.error('Delete failed — nothing was removed.');
+            await recordCriticalContact(criticalTarget.id, operatorStamp(user), note);
+            setCriticalTarget(null);
+            toast.success('Contact logged.');
+          } catch (error) {
+            toast.error(error instanceof Error ? error.message : 'Could not save contact.');
           }
         }}
-        title="Delete Report"
-        confirmLabel="Delete"
-        message={
-          reportToDelete
-            ? `Are you sure you want to delete the report for ${reportToDelete.patientName}? This action cannot be undone.`
-            : ''
-        }
+      />
+      <ConfirmSheet
+        open={!!deliveryTarget}
+        onClose={() => setDeliveryTarget(null)}
+        confirmVariant="brand"
+        title="Record report delivery"
+        confirmLabel="Record delivery"
+        reasonLabel="Recipient and delivery method"
+        message="Record a handover you have confirmed."
+        onConfirmReason={async note => {
+          if (!deliveryTarget) return;
+          try {
+            await recordReportDelivery(deliveryTarget.id, operatorStamp(user), note);
+            setDeliveryTarget(null);
+            toast.success('Delivery recorded.');
+          } catch (error) {
+            toast.error(error instanceof Error ? error.message : 'Could not record delivery.');
+          }
+        }}
+      />
+      <ConfirmSheet
+        open={!!reportToDelete}
+        onClose={() => setReportToDelete(null)}
+        title={reportToDelete?.status === 'draft' ? 'Cancel draft' : 'Withdraw report'}
+        confirmLabel={reportToDelete?.status === 'draft' ? 'Cancel draft' : 'Withdraw'}
+        message="The record stays in the lab history. Contact recipients separately if a copy has already been delivered."
+        onConfirmReason={async reason => {
+          if (!reportToDelete) return;
+          try {
+            await withdrawReport(reportToDelete.id, operatorStamp(user), reason);
+            setReportToDelete(null);
+            toast.success('Report closed. Its history and bill are retained.');
+          } catch (error) {
+            toast.error(error instanceof Error ? error.message : 'Could not close the report.');
+          }
+        }}
       />
     </div>
   );

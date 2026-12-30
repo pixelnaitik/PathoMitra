@@ -119,6 +119,7 @@ export interface DuplicateCandidate {
   id: string;
   name: string;
   age: string | number;
+  ageUnit?: 'years' | 'months' | 'days';
   phone?: string;
 }
 
@@ -183,6 +184,7 @@ const PHONE_RE = /^[0-9+()\-\s]{6,20}$/;
 export function validatePatientForm(form: {
   name: string;
   age: string | number;
+  ageUnit?: 'years' | 'months' | 'days';
   phone?: string;
   address?: string;
 }): string | null {
@@ -191,13 +193,12 @@ export function validatePatientForm(form: {
   if (name.length > 100) return 'Patient name must be 100 characters or fewer.';
 
   const rawAge = String(form.age ?? '').trim();
-  if (!rawAge) return 'Patient Age is required.';
-  const age = Number.parseInt(rawAge, 10);
-  if (!Number.isFinite(age) || !/^\d{1,3}$/.test(rawAge)) {
-    return 'Patient Age must be a whole number of years.';
-  }
-  if (age < PATIENT_AGE_MIN || age > PATIENT_AGE_MAX) {
-    return `Patient Age must be between ${PATIENT_AGE_MIN} and ${PATIENT_AGE_MAX} years.`;
+  if (rawAge) {
+    const unit = form.ageUnit ?? 'years';
+    const max = unit === 'days' ? 366 : unit === 'months' ? 120 : PATIENT_AGE_MAX;
+    if (!/^\d{1,3}$/.test(rawAge) || Number(rawAge) < PATIENT_AGE_MIN || Number(rawAge) > max) {
+      return `Patient age must be a whole number between ${PATIENT_AGE_MIN} and ${max} ${unit}.`;
+    }
   }
 
   const phone = String(form.phone ?? '').trim();

@@ -1,12 +1,13 @@
+import Github from '../components/GithubIcon';
 import Header from '../components/Header';
 import Footer from '../components/Footer';
 import { motion } from 'motion/react';
-import { Zap, WifiOff, Fingerprint, Lock, Github } from 'lucide-react';
+import { Zap, WifiOff, Fingerprint, Lock } from 'lucide-react';
 import { Eyebrow, PageTransition, Reveal } from '../components/ui/motion';
 
 export default function TechnologyPage() {
   return (
-    <div className="min-h-dvh bg-background selection:bg-secondary-container selection:text-on-secondary-container">
+    <div className="min-h-svh bg-background selection:bg-secondary-container selection:text-on-secondary-container">
       <PageTransition>
         <Header />
         <main id="main-content" className="pt-24 pb-16">

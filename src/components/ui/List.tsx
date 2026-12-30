@@ -38,7 +38,7 @@ export const SearchField = forwardRef<HTMLInputElement, SearchFieldProps>(functi
         value={value}
         placeholder={placeholder}
         className={cn(
-          'h-11 w-full rounded-full border border-transparent bg-surface-container pl-11 pr-10 text-sm text-on-surface',
+          'ui-field h-10 w-full border border-outline-variant/50 bg-surface-container pl-11 pr-10 text-sm text-on-surface',
           'placeholder:text-on-surface-variant transition-[border-color,background-color,color,box-shadow]',
           'focus:border-accent focus:bg-surface focus:outline-none',
           '[&::-webkit-search-cancel-button]:appearance-none',
@@ -50,7 +50,7 @@ export const SearchField = forwardRef<HTMLInputElement, SearchFieldProps>(functi
           type="button"
           aria-label="Clear search"
           onClick={() => (onClear ? onClear() : undefined)}
-          className="animate-pop-in absolute right-2.5 top-1/2 -translate-y-1/2 rounded-full bg-outline-variant/40 p-1 text-on-surface-variant transition hover:bg-outline-variant/70 hover:text-on-surface"
+          className="animate-pop-in ui-control ui-icon-button absolute right-0 top-1/2 flex h-10 w-10 -translate-y-1/2 items-center justify-center text-on-surface-variant transition hover:bg-outline-variant/70 hover:text-on-surface"
         >
           <X className="h-3.5 w-3.5" />
         </button>

@@ -1,5 +1,41 @@
 # Changelog
 
+## 1.0.4
+
+- Rebalanced Settings navigation and compacted the profile form.
+- Improved avatar selection and showed the Save bar only for unsaved changes.
+
+## 1.0.3
+
+- Added a patient identity and result review step before releasing reports.
+- Preserved status and continuation identity on Plain pad reports.
+- Blocked recovery when added records depend on missing patients, reports, or original report settings.
+- Added dated receipts, reasoned refunds, and a daily billing close by payment method.
+
+## 1.0.2
+
+- Restored floating navigation in narrow layouts and placed Save just above it.
+- Replaced the clipped Settings tabs with a section picker in narrow windows.
+- Simplified report preview to one Print/Share selector, fit controls, and a PDF action.
+- Aligned the Backup and Manage Tests sections and added a social preview image.
+
+## 1.0.1
+
+- Added a shared Settings save bar on Windows and Android.
+- Standardized screen headings, list and table spacing, button shapes, and dialog actions.
+- Added consistent handling of unsaved settings and improved narrow layouts and touch controls.
+
+## 1.0.0
+
+- Fixed a Windows startup error where the app rejected its own secure storage requests.
+
+- Refocused the release on one independent lab and reset the public version.
+- Added patient archiving, report withdrawal, delivery recording, and critical result contact notes.
+- Preserved issued report demographics, test context, and prior amendment revisions.
+- Added backup recovery previews and kept existing records during recovery.
+- Updated the installation guide with desktop and phone screenshots.
+
+
 All notable changes to this project are documented in this file and are generated automatically from [Conventional Commits](https://www.conventionalcommits.org/) by `npm run release`.
 
 ## 2.1.2 (2026-10-11)

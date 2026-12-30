@@ -137,7 +137,7 @@ export function CalendarRangePicker({
         aria-haspopup="dialog"
         onClick={() => setOpen(current => !current)}
         className={cn(
-          'flex w-full items-center justify-between gap-2 rounded-2xl border border-outline-variant/30 px-4 py-3',
+          'ui-control flex min-h-10 w-full items-center justify-between gap-2 border border-outline-variant/50 px-3 py-2',
           'bg-surface-container-lowest text-left font-semibold text-on-surface shadow-card',
           'transition hover:bg-surface-container-low focus:border-accent focus:outline-none',
         )}
@@ -186,7 +186,7 @@ export function CalendarRangePicker({
               // popover. `max-w-[calc(100vw-1rem)]` clamps the wider
               // case too, so a foldable / narrow-window desktop resize
               // still fits.
-              className="absolute left-0 right-0 z-50 mt-2 max-h-[min(26rem,70vh)] origin-top-right overflow-y-auto overscroll-contain rounded-3xl border border-outline-variant/30 bg-surface-container-lowest p-4 shadow-float max-w-[calc(100vw-1rem)] sm:left-auto sm:w-80"
+              className="absolute left-0 right-0 z-50 mt-2 max-h-[min(26rem,70vh)] origin-top-right overflow-y-auto overscroll-contain ui-surface border border-outline-variant/30 bg-surface-container-lowest p-4 shadow-float max-w-[calc(100vw-1rem)] sm:left-auto sm:w-80"
             >
               <div className="mb-3 flex items-center justify-between">
                 <button

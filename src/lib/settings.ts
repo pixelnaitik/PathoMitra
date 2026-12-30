@@ -443,7 +443,7 @@ export function readSettings(): LabSettings {
 }
 
 /** Persist settings, apply the theme and notify other mounted components. */
-export function writeSettings(settings: LabSettings): void {
+export function writeSettings(settings: LabSettings): boolean {
   const prefs = sanitizeNotificationPrefs(settings.notificationPrefs);
   // Clamp the layout numbers on the way out too: `migrateSettings` protects a
   // read, but a bad write must not be able to put an unprintable margin or a
@@ -461,10 +461,12 @@ export function writeSettings(settings: LabSettings): void {
     localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(stamped));
   } catch (e) {
     console.error('SettingsContext: failed to persist settings', e);
+    return false;
   }
   applyTheme(stamped.themeId || 'navy', stamped.themeMode === 'dark' ? 'dark' : 'light');
   applyAppearance(stamped);
   window.dispatchEvent(new Event(SETTINGS_UPDATED_EVENT));
+  return true;
 }
 
 /** Read stored custom pathology tests. Never throws. */

@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Maximize2, ZoomIn, ZoomOut, AlertTriangle, Scan, FileDown } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, FileDown } from 'lucide-react';
+import { Button } from './ui/Button';
 import { THEME_OPTIONS } from '../lib/theme';
 import type { LabSettings } from '../lib/settings';
 import {
@@ -15,7 +16,7 @@ import {
 import { REPORT_FIELDS, sanitizeFieldValue, type LayoutFieldKey } from '../lib/report-layout-spec';
 
 type Rgb = [number, number, number];
-type ZoomMode = 'fit' | number;
+type ZoomMode = 'page' | 'width';
 
 type MarginSide = 'top' | 'bottom' | 'left' | 'right';
 
@@ -40,10 +41,10 @@ const rgba = (c: Rgb, a = 1) => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
 interface Props {
   settings: LabSettings;
   /** 'print' uses reportMargin* / report* values; 'share' uses the shareTemplate variants. */
-  mode?: 'print' | 'share';
-  onModeChange?: (mode: 'print' | 'share') => void;
+  mode: 'print' | 'share';
   /** Opens the real-PDF sample rendered with the current (possibly unsaved) settings. */
   onPreviewPdf?: () => void;
+  previewBusy?: boolean;
   /**
    * Direct margin editing on the canvas. Fires with commit=false on every drag
    * move (live preview) and commit=true once on release (single undo step).
@@ -61,18 +62,15 @@ const SAMPLE_ROWS: [string, string, string, string, 'up' | 'down' | 'normal'][] 
 
 export default function ReportPreview({
   settings,
-  mode: modeProp,
-  onModeChange,
+  mode,
   onPreviewPdf,
+  previewBusy,
   onMarginChange,
 }: Props) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const pageRef = useRef<HTMLDivElement>(null);
   const [box, setBox] = useState({ w: 0, h: 0 });
-  const [zoom, setZoom] = useState<ZoomMode>('fit');
-  const [internalMode, setInternalMode] = useState<'print' | 'share'>('print');
-  const mode = modeProp ?? internalMode;
-  const setMode = (m: 'print' | 'share') => (onModeChange ? onModeChange(m) : setInternalMode(m));
+  const [zoom, setZoom] = useState<ZoomMode>('page');
 
   const L = useMemo(() => resolveReportLayout(settings, mode), [settings, mode]);
   const issues = useMemo(() => validateMargins(L.margins), [L.margins]);
@@ -98,19 +96,9 @@ export default function ReportPreview({
 
   const pageW100 = A4.widthMm * MM_TO_PX_BASE;
   const pageH100 = A4.heightMm * MM_TO_PX_BASE;
-  const PAD = 40;
-
-  const fitScale = useMemo(() => {
-    if (!box.w) return 0.45;
-    const widthFit = (box.w - PAD) / pageW100;
-    // Only honour the measured height when it is within a sane, bounded range;
-    // otherwise fall back to width so an unbounded (auto) container can't inflate
-    // the scale into a feedback loop.
-    const heightFit = box.h && box.h > 100 && box.h < 2000 ? (box.h - PAD) / pageH100 : widthFit;
-    return Math.max(0.05, Math.min(widthFit, heightFit));
-  }, [box.w, box.h, pageW100, pageH100]);
-
-  const scale = zoom === 'fit' ? fitScale : zoom;
+  const widthFit = box.w ? Math.max(0.01, (box.w - 2) / pageW100) : 0.01;
+  const pageFit = box.h ? Math.min(widthFit, Math.max(0.01, (box.h - 2) / pageH100)) : widthFit;
+  const scale = zoom === 'page' ? pageFit : widthFit;
   // The page is always laid out at 100% and shrunk with one CSS transform.
   // Scaling font sizes arithmetically instead (mm() * scale) produces sub-pixel
   // text that Android WebView inflates and overlaps at fit-zoom (~30% on phones).
@@ -120,13 +108,6 @@ export default function ReportPreview({
       constant physical size at any zoom. */
   const ui = (v: number) => v / scale;
 
-  const zoomStep = useCallback(
-    (dir: 1 | -1) => {
-      const base = zoom === 'fit' ? fitScale : zoom;
-      setZoom(Math.min(4, Math.max(0.1, Math.round((base + dir * 0.1) * 100) / 100)));
-    },
-    [zoom, fitScale],
-  );
 
   const serif = L.template === 'classic';
   const fontFamily = serif ? '"Times New Roman", Times, serif' : 'Helvetica, Arial, sans-serif';
@@ -333,7 +314,6 @@ export default function ReportPreview({
     );
   };
 
-  const zoomIdle = 'text-primary hover:bg-surface-container-high';
   const guideColor = 'rgba(37,99,235,0.30)';
   const guideH = (top: number, left: number, width: number): React.CSSProperties => ({
     position: 'absolute',
@@ -370,90 +350,20 @@ export default function ReportPreview({
   });
 
   return (
-    <section className="flex flex-col rounded-2xl border border-outline-variant/40 bg-surface-container-lowest shadow-card overflow-hidden">
-      {/* Toolbar */}
-      <header className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-3.5 py-2.5 border-b border-outline-variant/40 bg-gradient-to-b from-surface-container-low to-surface-container-lowest">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="grid place-items-center w-8 h-8 rounded-lg bg-primary/10 text-primary shrink-0">
-            <Scan className="w-4 h-4" />
-          </div>
-          <div className="min-w-0 leading-tight">
-            <p className="text-[13px] font-bold text-primary">Live A4 Preview</p>
-            <p className="text-[10px] text-on-surface-variant tabular-nums tracking-wide">
-              A4 portrait · 210 × 297 mm
-            </p>
-          </div>
-          <span className="ml-0.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-success/10 text-success text-[10px] font-bold shrink-0">
-            <span className="w-1.5 h-1.5 rounded-full bg-success animate-pulse" /> Live
-          </span>
+    <section className="report-preview ui-surface">
+      <header className="report-preview-header">
+        <div>
+          <h3 className="ui-section-title">Report preview</h3>
+          <p className="report-preview-caption">A4 portrait · 210 × 297 mm</p>
         </div>
-
-        <div className="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2">
-          <div className="inline-flex rounded-lg border border-outline-variant/50 bg-surface-container p-0.5 text-[11px] font-semibold">
-            {(['print', 'share'] as const).map(m => (
-              <button
-                key={m}
-                onClick={() => setMode(m)}
-                className={`px-2.5 py-1 rounded-md capitalize transition-colors ${
-                  mode === m
-                    ? 'bg-primary text-on-primary shadow-sm'
-                    : 'text-on-surface-variant hover:text-primary'
-                }`}
-                title={`${m} template layout`}
-              >
-                {m}
-              </button>
-            ))}
-          </div>
-
-          {/* Zoom controls. They were `h-8 w-8` (32px), which passes WCAG 2.2's
-              24px AA minimum but sits well under Android's 48dp guidance for a
-              target a lab user taps repeatedly while squinting at an A4 page. */}
-          <div className="inline-flex items-center rounded-lg border border-outline-variant/50 bg-surface-container overflow-hidden">
-            <button
-              onClick={() => setZoom('fit')}
-              title="Fit to screen"
-              aria-label="Fit report to screen"
-              aria-pressed={zoom === 'fit'}
-              className={`grid place-items-center h-11 w-12 transition-colors ${zoom === 'fit' ? 'bg-primary text-on-primary' : zoomIdle}`}
-            >
-              <Maximize2 className="w-4 h-4" aria-hidden="true" />
-            </button>
-            <span className="w-px h-5 bg-outline-variant/50" aria-hidden="true" />
-            <button
-              onClick={() => zoomStep(-1)}
-              title="Zoom out"
-              aria-label="Zoom out"
-              className={`grid place-items-center h-11 w-11 transition-colors ${zoomIdle}`}
-            >
-              <ZoomOut className="w-4 h-4" aria-hidden="true" />
-            </button>
-            <button
-              onClick={() => setZoom(1)}
-              title="Reset to 100%"
-              aria-label={`Reset zoom, currently ${Math.round(scale * 100)} percent`}
-              className="grid place-items-center h-11 min-w-[52px] px-1 text-[11px] font-bold tabular-nums text-primary hover:bg-surface-container-high transition-colors"
-            >
-              {Math.round(scale * 100)}%
-            </button>
-            <button
-              onClick={() => zoomStep(1)}
-              title="Zoom in"
-              aria-label="Zoom in"
-              className={`grid place-items-center h-11 w-11 transition-colors ${zoomIdle}`}
-            >
-              <ZoomIn className="w-4 h-4" aria-hidden="true" />
-            </button>
-          </div>
-
-          {onPreviewPdf && (
-            <button
-              onClick={onPreviewPdf}
-              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-primary text-on-primary text-[11px] font-bold hover:brightness-110 active:scale-[0.98] transition"
-            >
-              <FileDown className="w-3.5 h-3.5" /> PDF
-            </button>
-          )}
+        <div className="report-preview-actions">
+          <Button aria-pressed={zoom === 'page'} variant={zoom === 'page' ? 'brand' : 'outline'}
+            onClick={() => setZoom('page')}>Fit page</Button>
+          <Button aria-pressed={zoom === 'width'} variant={zoom === 'width' ? 'brand' : 'outline'}
+            onClick={() => setZoom('width')}>Fit width</Button>
+          {onPreviewPdf && <Button variant="outline" loading={previewBusy} onClick={onPreviewPdf}>
+            <FileDown className="h-4 w-4" aria-hidden="true" /> PDF
+          </Button>}
         </div>
       </header>
 
@@ -481,20 +391,13 @@ export default function ReportPreview({
           size, preventing a fit-scale feedback loop (page → container → page). */}
       <div
         ref={scrollRef}
-        className="flex-1 overflow-auto p-3 sm:p-6"
-        style={{
-          minHeight: 420,
-          maxHeight: '82vh',
-          backgroundColor: '#e8ecf1',
-          backgroundImage: 'radial-gradient(rgba(15,23,42,0.07) 1px, transparent 1px)',
-          backgroundSize: '16px 16px',
-        }}
+        className="report-preview-canvas"
       >
         {/* Layout box occupies the scaled size; the page itself is laid out at
             100% and shrunk with a transform so text never re-flows per zoom. */}
         <div
-          className="relative mx-auto shrink-0"
-          style={{ width: mm(A4.widthMm) * scale, height: mm(A4.heightMm) * scale }}
+          className="relative mx-auto shrink-0 overflow-clip"
+          style={{ width: pageW100 * scale, height: pageH100 * scale, boxShadow: 'var(--ui-tinted-shadow)' }}
         >
           <div
             ref={pageRef}
@@ -504,8 +407,6 @@ export default function ReportPreview({
               height: mm(A4.heightMm),
               transform: `scale(${scale})`,
               borderRadius: 3,
-              boxShadow:
-                '0 0 0 1px rgba(15,23,42,0.10), 0 12px 24px -10px rgba(15,23,42,0.35), 0 30px 60px -25px rgba(15,23,42,0.28)',
               fontFamily,
               color: rgba(colors.INK),
               WebkitTextSizeAdjust: '100%',

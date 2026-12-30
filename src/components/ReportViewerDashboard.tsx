@@ -28,7 +28,7 @@ import {
 import { Button, Sheet, StatusPill } from './ui';
 import { cn } from '../lib/utils';
 import { findTestInfo, resolveReferenceRange } from '../lib/pathology-tests';
-import { ageAsNumber, type PatientRecord, type ReportRecord } from '../lib/models';
+import { ageAsNumber, patientAgeLabel, type PatientRecord, type ReportRecord } from '../lib/models';
 import { buildReportLegalLines, resolveSigner } from '../lib/report-compliance';
 import { readSettings } from '../lib/settings';
 import { useAuth } from '../contexts/AuthContext';
@@ -156,7 +156,7 @@ export interface ReportViewerDashboardProps {
 
 export function ReportViewerDashboard({
   report,
-  patient,
+  patient: currentPatient,
   onClose,
   onEdit,
   onOutput,
@@ -169,6 +169,7 @@ export function ReportViewerDashboard({
   const [cached, setCached] = useState<ReportRecord | null>(report);
   if (report && report !== cached) setCached(report);
   const shown = report ?? cached;
+  const patient = shown?.issuedSnapshot?.patient ?? currentPatient;
 
   const rows = useMemo<ResultRow[]>(() => {
     if (!shown) return [];
@@ -188,13 +189,14 @@ export function ReportViewerDashboard({
       ),
     ];
     return names.map<ResultRow>(name => {
-      const info = findTestInfo(name);
+      const frozen = shown.issuedSnapshot?.tests[name];
+      const info = frozen ? frozen.test : findTestInfo(name);
       const category = info?.category || 'General';
       if (info?.isGroup || info?.isHeader) {
         return { name, category, value: '', unit: '', refLabel: '', flag: null, group: true };
       }
       const value = String(shown.resultData?.[name] ?? '').trim();
-      const range = resolveReferenceRange(info?.ranges, age, gender);
+      const range = frozen?.interval ?? resolveReferenceRange(info?.ranges, age, gender);
       const notes = [...(info?.notes || []), info?.clinicalSignificance || '']
         .filter(Boolean)
         .join(' ');
@@ -203,8 +205,8 @@ export function ReportViewerDashboard({
         category,
         value,
         unit: info?.unit || '',
-        refLabel: range.label,
-        flag: value ? flagFor(value, range.values) : null,
+        refLabel: range.unverifiedForPatient ? 'Not verified' : range.label,
+        flag: value && !range.unverifiedForPatient ? flagFor(value, range.values) : null,
         group: false,
         notes,
       };
@@ -260,12 +262,12 @@ export function ReportViewerDashboard({
   if (!shown || !meta) return null;
 
   const draft = shown.status === 'draft';
-  const age = patient ? ageAsNumber(patient) : undefined;
+  const closed = Boolean(shown.withdrawnAt);
   const genderInitial = (patient?.gender || 'other').charAt(0).toUpperCase();
   const patientLine =
     `Patient: ${shown.patientName}` +
-    (patient ? ` (${age ?? patient.age}/${genderInitial})` : '') +
-    ` • Sample #${shown.id.slice(0, 8).toUpperCase()}` +
+    (patient ? ` (${patientAgeLabel(patient)}/${genderInitial})` : '') +
+    ` • Report #${shown.id.slice(0, 8).toUpperCase()}` +
     ` • ${formatDate(shown.createdAt)}` +
     (patient?.doctorName ? ` • Dr ${patient.doctorName}` : '');
 
@@ -283,10 +285,10 @@ export function ReportViewerDashboard({
             space, which read as the footer sitting off-centre. The primary action
             takes the full last row. */
         <div className="grid grid-cols-2 gap-2 fold:flex fold:flex-wrap fold:items-center fold:justify-end">
-          <Button variant="outline" size="sm" onClick={onEdit}>
+          <Button variant="outline" size="sm" disabled={closed} onClick={onEdit}>
             <PencilLine className="w-4 h-4" /> Edit
           </Button>
-          <Button variant="outline" size="sm" onClick={() => onOutput('print')}>
+          <Button variant="outline" size="sm" disabled={closed} onClick={() => onOutput('print')}>
             <Printer className="w-4 h-4" /> Print
           </Button>
           <Button variant="outline" size="sm" onClick={() => onOutput('download')}>
@@ -295,7 +297,7 @@ export function ReportViewerDashboard({
           <Button
             variant="outline"
             size="sm"
-            disabled={draft}
+            disabled={draft || closed}
             title={draft ? 'Issue the report to share it' : 'Share report'}
             onClick={() => onOutput('share')}
           >
@@ -304,6 +306,7 @@ export function ReportViewerDashboard({
           <Button
             variant="brand"
             size="sm"
+            disabled={closed}
             className="col-span-2 fold:col-span-1"
             onClick={() => onOutput('pdf')}
           >
@@ -313,6 +316,14 @@ export function ReportViewerDashboard({
       }
     >
       <div className="space-y-4 pb-2 pt-1">
+        {closed && <p className="rounded-xl bg-error-container p-3 text-sm text-on-error-container">{shown.withdrawalReason}</p>}
+        {shown.criticalContactAt && (
+          <section className="rounded-xl border border-outline-variant p-3 text-sm">
+            <p className="font-semibold">Latest critical result contact</p>
+            <p>{formatDate(shown.criticalContactAt)} · {shown.criticalContactBy}</p>
+            <p>{shown.criticalContactNote}</p>
+          </section>
+        )}
         {/* Masthead — what this document is, who it belongs to */}
         <header className="rounded-2xl border border-primary/25 bg-primary-container/30 p-4 sm:p-5">
           <div className="flex items-start gap-3">
@@ -331,7 +342,9 @@ export function ReportViewerDashboard({
               </p>
             </div>
             <div className="flex shrink-0 flex-col items-end gap-1.5">
-              {draft ? (
+              {closed ? (
+                <StatusPill tone="warning" dot>{draft ? 'Cancelled' : 'Withdrawn'}</StatusPill>
+              ) : draft ? (
                 <StatusPill tone="warning" dot>
                   Draft
                 </StatusPill>

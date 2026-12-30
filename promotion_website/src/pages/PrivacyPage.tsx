@@ -12,7 +12,7 @@ import { Eyebrow, PageTransition, Reveal } from '../components/ui/motion';
  */
 export default function PrivacyPage() {
   return (
-    <div className="min-h-dvh bg-background selection:bg-secondary-container selection:text-on-secondary-container">
+    <div className="min-h-svh bg-background selection:bg-secondary-container selection:text-on-secondary-container">
       <PageTransition>
         <Header />
         <main id="main-content" className="pt-24 pb-16">

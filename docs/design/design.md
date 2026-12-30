@@ -81,34 +81,14 @@ Single family, two roles — technical and legible, no display font.
 
 ## 4. Layout, spacing, shape
 
-- **Shell:** `src/pages/dashboard/DashboardLayout.tsx` owns navigation and the
-  content frame. There is no separate `Sidebar.tsx`. At `fold:` and up the rail is persistent; on a phone the
-  navigation is a **4-item bottom pill** (Overview · Patients · Bills · Reports) with the drawer reached from
-  the header — Settings is deliberately _not_ a fifth pill item (a fifth entry wrapped onto a second row inside
-  the `grid-cols-4` `overflow-hidden` pill; fixed in 2.7.1). If a fifth tab is ever added, `grid-cols-4` moves
-  with it.
-- **Canvas:** content columns cap at `max-w-7xl` so wide monitors do not stretch
-  forms; grids use `gap-4`/`gap-6`.
-- **Radius:** soft and structural — cards at `--radius-3xl`/`2xl`, controls
-  pill-shaped or `xl`. Corner radii stay inside a page; mixing radii scales on
-  adjacent elements is the fastest way to make a screen look assembled.
-- **Breakpoints:** mobile-first. Write the base style for phones, then add `md:`
-  and `lg:` — never the reverse.
-- **One fold edge, height-aware:** the shell's phone/tablet switch is the custom variant `fold:`
-  (`@media (min-width: 600px) and (min-height: 480px)`), not `sm:`. Height is part of it because a landscape
-  phone is 740–900 px wide and ~360 px tall, and giving it the tablet rail left the tab bar over a column
-  that Android still called sw360dp. `SHELL_RAIL_MQ` in `DashboardLayout.tsx` mirrors the same query — change
-  one, change the other.
-- **One gutter, everywhere:** `--shell-gutter` (1rem) / `--shell-gutter-lg` (2rem) feed the header padding,
-  the content padding, the tab-bar inset and the FAB inset. Do not hard-code a side padding on a shell
-  element — that is how the header and footer came to disagree with the content by a few pixels.
-- **Never pad a shell scroller with a variant shorthand.** `md:p-8` sorts _after_ a base `pb-[…]` utility and
-  silently eats the bottom clearance on every viewport ≥768px. Use `pt-`/`pr-`/`pl-` plus a separate `pb-`.
-- **Bar/content clearance is composed, not guessed:** `--tab-bar-h`, `--tab-bar-gap`,
-  `--content-gutter[-fab]` build the bottom gutter from the bar footprint plus `--safe-area-inset-bottom`, so
-  a 3-button-nav device (48 dp inset) cannot lose the last row. `#main-content` is `overflow-x: clip` — a
-  vertical `auto` scroller forces `overflow-x: auto`, which lets one min-content overflow pan the whole page
-  sideways under the fixed bars.
+- **Navigation:** a side rail for wide workspaces. Narrow and short windows use a floating four-item bottom dock, with its own space below the content. Settings is available from the drawer. A section picker replaces the Settings rail in narrow layouts. The shell uses the same width-and-height breakpoint for CSS and its React drawer state.
+- **Spacing:** use the 4 px scale. Allow 8 px between related controls, 16 px between a heading or toolbar and its content, and 24 px between major sections. Shell gutters are 16 px and 24 px. Match headings and actions to the content grid.
+- **Shape:** use `ui-control` and `ui-field` for controls, `ui-surface` for cards and tables, and `ui-sheet` for dialogs and sheets. Their semantic radius tokens support both appearance preferences. Keep circular shapes for symbols, toggles, and status pills.
+- **Actions:** use one prominent commit action per form.  `SaveBar` owns deferred Settings changes. Show it while edits are pending or saving, and remove it when the form is clean. The template editor's preview sheet uses Done to return to that Save action. Use action-specific labels for security, backup, report delivery, and similar tasks.
+- **Scroll:** the shell places Settings actions and mobile navigation below the scroll region. The bar respects the device inset. Use stable small viewport units with a viewport-height fallback. Keep dialog actions below the scrolling body and reserve enough space to reveal the focused field.
+- **Lists:** use `ui-work-page`, `ui-list-toolbar`, and `ui-table` for shared spacing and alignment. Use a table where columns help comparison and stacked rows at phone widths.
+
+See the [approved rollout](UI-AUDIT-AND-PLAN.md) and [1.0.1 verification](UI-1.0.1-VERIFICATION.md).
 
 ## 5. Component primitives (`src/components/ui`)
 
@@ -130,9 +110,8 @@ not re-implement a control that already exists there.
 | `Switch`, `Disclosure`, `Tooltip`                               | Binary settings, progressive disclosure, hover hints.        |
 | `ToastProvider`, `useToast`                                     | Non-blocking success/failure feedback.                       |
 
-**List filtering:** pages that list Firestore documents share
-`hooks/useCollectionList` (cursor-paginated, live first page, server-side
-`where()` filters) and format `createdAt` with `lib/date-range` + `toIsoDay`.
+**List filtering:** the local repository-backed screens share
+`hooks/useCollectionList` (paged results with a live first page) and format `createdAt` with `lib/date-range` + `toIsoDay`.
 Use those instead of hand-rolled filtering so date boundaries cannot drift.
 
 ## 6. UX engineering
@@ -167,7 +146,7 @@ Use those instead of hand-rolled filtering so date boundaries cannot drift.
   contrast pass in one mode says nothing about the other.
 - **Motion:** `MotionConfig reducedMotion="user"` plus the CSS
   `prefers-reduced-motion` block in `index.css`. Respect both when adding motion.
-- **Touch:** primary controls target ≥ 44 px (`h-11`/`h-12`).
+- **Touch:** shared controls and icon actions target a 48 px interactive area on touch screens. Keep each action reachable without relying on hover.
 
 ## 8. Animation & motion design
 

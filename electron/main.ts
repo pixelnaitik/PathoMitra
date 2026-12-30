@@ -35,6 +35,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { registerIpc } from './ipc';
+import { SHELL_SCHEME as SCHEME, SHELL_HOST } from './shell-url';
 
 /**
  * Serve the bundle over a privileged custom scheme — the same posture the APK
@@ -44,7 +45,6 @@ import { registerIpc } from './ipc';
  *     BrowserRouter behave exactly as on web (under file:// they do not);
  *   - unknown paths fall back to index.html, so client routes survive reloads.
  */
-const SCHEME = 'pathomitra';
 
 /**
  * Content Security Policy for the packaged shell, defined once and applied in
@@ -194,7 +194,7 @@ function createWindow(): BrowserWindow {
   });
 
   // Served through the privileged scheme handler registered in whenReady.
-  void win.loadURL(`${SCHEME}://app/index.html`);
+  void win.loadURL(`${SCHEME}://${SHELL_HOST}/index.html`);
   attachRecovery(win);
 
   if (app.isPackaged) {

@@ -444,13 +444,12 @@ export default function AnalyticsPage() {
   const newRegistrations = patients.length;
 
   return (
-    <div className="space-y-6">
+    <div className="ui-work-page">
       <Card
         pad="md"
         className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4"
       >
         <div>
-          <h2 className="text-2xl font-bold tracking-[-0.03em] text-on-surface">Dashboard</h2>
           <p className="text-sm text-on-surface-variant">Overview of your lab performance</p>
           {draftsInRange > 0 && (
             <p className="mt-1 text-xs text-on-surface-variant">
@@ -888,7 +887,7 @@ export default function AnalyticsPage() {
               />
             ) : (
               <div className="min-h-0 flex-1 overflow-x-auto">
-                <table className="w-full text-left border-collapse">
+                <table className="ui-table text-left border-collapse">
                   <thead>
                     <tr className="border-b border-outline-variant">
                       <th className="pb-3 text-[11px] font-semibold uppercase tracking-[0.06em] text-on-surface-variant w-1/2 text-left">

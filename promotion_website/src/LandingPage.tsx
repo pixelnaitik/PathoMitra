@@ -15,7 +15,7 @@ import { PageTransition } from './components/ui/motion';
 export default function LandingPage() {
   return (
     <PageTransition>
-      <div className="min-h-dvh bg-background font-sans text-on-surface selection:bg-accent/20">
+      <div className="min-h-svh bg-background font-sans text-on-surface selection:bg-accent/20">
         <Header />
         <main id="main-content">
           <Hero />

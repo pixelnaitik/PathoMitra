@@ -34,7 +34,7 @@ export function Switch({
       }}
       className={cn(
         'relative h-[31px] w-[51px] shrink-0 rounded-full transition-colors duration-300',
-        checked ? 'bg-success' : 'bg-surface-container-highest',
+        checked ? 'bg-primary' : 'bg-surface-container-highest',
         disabled && 'cursor-not-allowed opacity-50',
         className,
       )}
@@ -48,7 +48,7 @@ export function Switch({
         style={{ transformOrigin: checked ? 'right center' : 'left center' }}
         className={cn(
           'absolute left-[2px] top-[2px] h-[27px] w-[27px] rounded-full bg-white',
-          'shadow-[0_2px_6px_rgba(0,0,0,0.25)]',
+          'shadow-[0_2px_6px_color-mix(in_srgb,var(--primary)_28%,transparent)]',
         )}
       />
     </motion.button>

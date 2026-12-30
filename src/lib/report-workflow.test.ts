@@ -200,10 +200,15 @@ describe('isReportContentChanged', () => {
   it('flags a changed result value', () => {
     expect(isReportContentChanged(stored(), content({ Hb: '99', WBC: '7' }, ['CBC']))).toBe(true);
   });
+  it('treats a signer correction as a change to the issued report', () => {
+    const next = { ...content({ Hb: '12', WBC: '7' }, ['CBC']), signature: 'Another signer' };
+    expect(isReportContentChanged(stored(), next)).toBe(true);
+  });
+
   it('ignores a metadata-only difference on the same values', () => {
     expect(
       isReportContentChanged(
-        stored({ signature: 'someone else' }),
+        stored({ createdBy: 'Previous operator' }),
         content({ Hb: '12', WBC: '7' }, ['CBC']),
       ),
     ).toBe(false);

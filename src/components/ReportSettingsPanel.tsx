@@ -19,7 +19,7 @@ import {
   Type,
   Upload,
 } from 'lucide-react';
-import { SegmentedControl, SliderField, Switch, Disclosure } from '../components/ui';
+import { SegmentedControl, SliderField, Switch, Disclosure, Field, Select } from '../components/ui';
 import { cn } from '../lib/utils';
 import type { LabSettings } from '../lib/settings';
 import {
@@ -344,26 +344,18 @@ export function ReportSettingsPanel({
         summary={`Top ${mTop} mm · bottom ${mBottom} mm · sides ${mLeft}/${mRight} mm`}
       >
         {!share && (
-          <div className="space-y-1.5">
-            <p className="text-[13px] font-semibold text-on-surface-variant">Starting point</p>
-            <SegmentedControl
-              id="margin-preset"
-              aria-label="Margin preset"
-              size="sm"
-              value={String(activePreset)}
-              onChange={v => setPreset(Number(v))}
-              items={[
-                { value: '-1', label: 'Custom' },
-                ...MARGIN_PRESETS.map((p, i) => ({ value: String(i), label: p.label })),
-              ]}
-            />
-          </div>
+          <Field label="Starting point">
+            <Select aria-label="Margin preset" value={String(activePreset)} onChange={event => setPreset(Number(event.target.value))}>
+              <option value="-1">Custom</option>
+              {MARGIN_PRESETS.map((preset, index) => <option key={preset.label} value={index}>{preset.label}</option>)}
+            </Select>
+          </Field>
         )}
 
         <div className="space-y-2">
-          <div className="flex items-baseline justify-between gap-2">
+          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
             <p className="text-[13px] font-semibold text-on-surface">Page margins</p>
-            <p className="text-[11px] text-on-surface-variant">drag the guides on the preview</p>
+            <p className="text-xs font-medium text-on-surface-variant">Drag the guides on the preview</p>
           </div>
           <div className="grid grid-cols-2 gap-2">
             <MarginField

@@ -35,6 +35,21 @@ vi.mock('../data/fs', () => ({
   },
 }));
 
+vi.mock('../data', () => ({
+  initDataStore: async () => ({
+    transaction: async (fn: (tx: unknown) => unknown) => fn({
+      get: async (path: string, id: string) => {
+        const row = store.documents.get(path + '/' + id);
+        return row ? { id, data: () => row } : null;
+      },
+      update: async (path: string, id: string, patch: Record<string, unknown>) => {
+        const key = path + '/' + id;
+        store.documents.set(key, { ...store.documents.get(key), ...patch });
+      },
+    }),
+  }),
+}));
+
 vi.mock('./telemetry', () => ({ captureError: vi.fn() }));
 vi.mock('./patient-registry', () => ({ patientMonthKey: () => '2610' }));
 
@@ -415,6 +430,18 @@ describe('recordPayment', () => {
     expect(first.status).toBe('partial');
     const second = await recordPayment(invoice.id, { amount: 300, mode: 'upi' });
     expect(second).toMatchObject({ status: 'paid', paidAmount: 500, paymentMode: 'upi' });
+  });
+
+  it('keeps split receipts and a reasoned refund as distinct movements', async () => {
+    const invoice = await raised();
+    await recordPayment(invoice.id, { amount: 150, mode: 'cash', at: '2026-10-15T10:00:00Z' });
+    await recordPayment(invoice.id, { amount: 100, mode: 'upi', at: '2026-10-15T10:10:00Z' });
+    const updated = await recordPayment(invoice.id, { amount: 50, mode: 'cash', refundReason: 'Duplicate collection' });
+    expect(updated.paidAmount).toBe(200);
+    expect(updated.paymentEntries?.map(entry => [entry.kind, entry.mode, entry.amount])).toEqual([
+      ['receipt', 'cash', 150], ['receipt', 'upi', 100], ['refund', 'cash', 50],
+    ]);
+    await expect(voidInvoice(invoice.id, 'duplicate', 'operator')).rejects.toThrow(/refund/);
   });
 
   it('clamps an overpayment to the bill value', async () => {
