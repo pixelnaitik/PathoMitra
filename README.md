@@ -1,3 +1,7 @@
+> **PathoMitra at a glance**
+> An offline lab workspace for patient registration, reports and billing on Windows and Android.
+> Start with the installation and setup sections below. Use fictional records when exploring the app.
+
 # PathoMitra
 
 PathoMitra helps an independent pathology lab register patients, prepare reports, bill for tests, and follow up on payments. It runs on Windows and Android and works without an internet connection for daily lab work.
