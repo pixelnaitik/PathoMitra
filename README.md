@@ -8,6 +8,10 @@ PathoMitra helps an independent pathology lab register patients, prepare reports
 
 **Current version 1.0.4** · [Download from GitHub Releases](https://github.com/pixelnaitik/PathoMitra/releases/latest)
 
+<img src="docs/images/android-overview.png" width="320" alt="PathoMitra Overview at Android phone width with three fictional patients, two issued reports, and sample revenue">
+
+*Android Overview with fictional lab records.*
+
 ## Install
 
 | Device | Download | What to do |
@@ -39,10 +43,6 @@ If Windows shows **Secure storage unavailable** after installing an earlier 1.0.
 Fictional records are used in the screenshots.
 
 ![Report preview and the bottom Save bar in Windows](docs/images/settings-windows.png)
-
-<img src="docs/images/settings-android.png" width="320" alt="Settings, Save, and the floating dock at phone width">
-
-<img src="docs/images/phone-setup.png" width="320" alt="PathoMitra account setup on a phone-sized screen">
 
 ## Your records
 
